@@ -27,7 +27,15 @@ namespace {
         if (path.empty()) return false;
         const DWORD length = GetPrivateProfileStringA(section, key, "", value,
             static_cast<DWORD>(sizeof(value)), path.c_str());
-        return length > 0 && length < sizeof(value) - 1;
+        if (!length || length >= sizeof(value) - 1) return false;
+        // Accept the documented INI syntax: value ; comment
+        if (char* comment = std::strchr(value, ';')) *comment = '\0';
+        size_t end = std::strlen(value);
+        while (end && std::isspace(static_cast<unsigned char>(value[end-1]))) value[--end] = '\0';
+        size_t begin = 0;
+        while (value[begin] && std::isspace(static_cast<unsigned char>(value[begin]))) ++begin;
+        if (begin) std::memmove(value, value+begin, std::strlen(value+begin)+1);
+        return value[0] != '\0';
     }
 }
 

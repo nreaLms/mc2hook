@@ -1,4 +1,7 @@
+#include "PlusDebug.h"
 #include "LightTrails.h"
+#include "CameraShake.h"
+#include <age/vector/matrix34.h>
 #include "PlusConfig.h"
 #include <mc2hook/mc2hook.h>
 #include <age/age.h>
@@ -37,6 +40,44 @@ class LightTrailsImpl {
     static bool Finite(const Mat& m) {
         for(int i=0;i<4;++i) for(int j=0;j<4;++j) if(!std::isfinite(m.m[i][j])) return false;
         return true;
+    }
+    // Convert camera-to-world Matrix34 explicitly (the engine helper is not used).
+    static Mat CameraRows(const Matrix34& camera) {
+        Mat m={};
+        for(int i=0;i<4;++i) {
+            const Vector3 r=camera.GetRow(i);
+            m.m[i][0]=r.X; m.m[i][1]=r.Y; m.m[i][2]=r.Z;
+        }
+        m.m[3][3]=1.0f;
+        return m;
+    }
+    static Mat Multiply(const Mat& a,const Mat& b) {
+        Mat r={};
+        for(int i=0;i<4;++i) for(int j=0;j<4;++j)
+            for(int k=0;k<4;++k) r.m[i][j]+=a.m[i][k]*b.m[k][j];
+        return r;
+    }
+    static Mat MotionProjection(const Mat& current,const Matrix44& actual,bool& compensated) {
+        compensated=false;
+        static const bool enabled=PlusConfig::GetBool("LightTrails","CompensateCameraShake",true);
+        Matrix34 base34,shaken34;
+        if(!enabled || !CameraShake::GetMatrices(base34,shaken34)) return current;
+        const Mat base=CameraRows(base34), shaken=CameraRows(shaken34);
+        Mat active; static_assert(sizeof(Matrix44)==sizeof(Mat),"Camera matrix layout");
+        std::memcpy(&active,&actual,sizeof(active));
+        if(!Finite(base)||!Finite(shaken)||!Finite(active)) return current;
+        // Do not apply player camera compensation to unrelated render passes.
+        for(int i=0;i<4;++i) for(int j=0;j<3;++j)
+            if(std::fabs(active.m[i][j]-shaken.m[i][j])>(i==3?0.02f:0.0002f)) return current;
+        // Row-vector convention: VP_base = inverse(C_base) * C_shaken * VP_render.
+        // Both camera transforms are rigid; compute the inverse without touching D3D.
+        Mat inv={}; inv.m[3][3]=1.0f;
+        for(int i=0;i<3;++i) for(int j=0;j<3;++j) inv.m[i][j]=base.m[j][i];
+        for(int j=0;j<3;++j) for(int k=0;k<3;++k) inv.m[3][j]-=base.m[3][k]*inv.m[k][j];
+        const Mat result=Multiply(Multiply(inv,shaken),current);
+        if(!Finite(result)) return current;
+        compensated=true;
+        return result;
     }
     static bool IsMainTarget(IDirect3DDevice9* dev,const D3DVIEWPORT9& vp) {
         IDirect3DSurface9* rt=nullptr; IDirect3DSurface9* bb=nullptr;
@@ -92,10 +133,12 @@ class LightTrailsImpl {
         return true;
     }
     static void Trace(const char* msg,HRESULT code=0) {
-        if(!PlusConfig::GetBool("LightTrails","DebugTrails",false)) return;
+        if(!PlusConfig::GetBool("LightTrails","DebugTrails",false) && !PlusDebug::Enabled(PlusDebug::Trails,PlusDebug::Warning)) return;
         static ULONGLONG last=0; const auto now=GetTickCount64();
         if(last && now-last<1500) return;
-        last=now; hook_output("[LightTrails v0.6.5] %s (0x%08X)\n",msg,unsigned(code));
+        last=now; PlusDebug::Log(PlusDebug::Trails,PlusDebug::Warning,"%s (0x%08X)",msg,unsigned(code));
+        if(!PlusConfig::GetBool("LightTrails","DebugTrails",false)) return;
+        hook_output("[LightTrails v0.6.5] %s (0x%08X)\n",msg,unsigned(code));
     }
     static bool Ensure(IDirect3DDevice9* dev,DWORD w,DWORD h) {
         auto& b=State();
@@ -256,7 +299,8 @@ class LightTrailsImpl {
         }
     }
     static void __cdecl Draw(int mode,const Sprite* sprites,const Meta* meta,int count) {
-        reinterpret_cast<DrawFn>(0x5FB7E0)(mode,sprites,meta,count);
+        { PlusDebug::Scope scope(PlusDebug::TrailNative); reinterpret_cast<DrawFn>(0x5FB7E0)(mode,sprites,meta,count); }
+        PlusDebug::Scope scope(PlusDebug::TrailRender);
         auto& b=State(); auto* game=mcGameState::Instance.get();
         if(!game || game->m_CurrentState!=GameState::Game || game->m_IsPaused || game->m_IsPausedLocally || datTimeManager::SpeedrunMode) { b.valid=b.seen=false; return; }
         if(mode!=1) return;
@@ -290,7 +334,8 @@ class LightTrailsImpl {
         b.extinctionClock+=history?dt*extinction:0.0f;
         const DWORD eraseLevels=DWORD(b.extinctionClock);
         b.extinctionClock-=float(eraseLevels);
-        const Mat stable=current; // No camera shake module in this build.
+        bool compensated=false;
+        const Mat stable=MotionProjection(current,gfxState::GetCameraMatrix(),compensated);
         // Stable projection gates new energy from stationary lights. The visible stamp
         // uses actual projection so the native depth buffer stays aligned.
         const bool reverse=PlusConfig::GetBool("LightTrails","ReverseTrailDirection",false);
@@ -406,6 +451,7 @@ class LightTrailsImpl {
         // Composite previous history only: no duplicate current flare at its current position.
         if(!guard.RestoreTarget()) ok=false;
         if(ok && history && !expired) ok=Blit(dev,b.tex[reverse?next:b.front],vp.Width,vp.Height,reverse?intensity:intensity*retention,true);
+        if(PlusDebug::Enabled(PlusDebug::Trails,PlusDebug::Verbose)) { static ULONGLONG last=0; auto tick=GetTickCount64(); if(tick-last>=1500) { last=tick; PlusDebug::Log(PlusDebug::Trails,PlusDebug::Verbose,"ok=%d history=%d count=%d captured=%u dt=%.4f",int(ok),int(history),count,capturedLights,double(dt)); } }
         if(ok) { b.front=next; b.valid=true; b.seen=true; b.frame=frame; b.time=now.QuadPart; b.previous=stable; if(PlusConfig::GetBool("LightTrails","DebugTrails",false)) {
             static ULONGLONG lastReport=0; const auto tick=GetTickCount64();
             if(!lastReport || tick-lastReport>=1500) {
@@ -422,6 +468,7 @@ public:
         const unsigned char expected[]={0xE8,0xD6,0xCF,0x0D,0x00};
         if(std::memcmp(reinterpret_cast<const void*>(0x51E805),expected,sizeof(expected))!=0) { hook_output("[LightTrails v0.6.5] Unsupported call site.\n"); return; }
         InstallCallback("LightTrailsImpl::Draw","Temporal light accumulation",&Draw,{cb::call(0x51E805)});
+        PlusDebug::Log(PlusDebug::Trails,PlusDebug::Info,"Render hook installed");
         hook_output("[LightTrails v0.6.5] Experimental accumulation hook installed.\n");
     }
 };

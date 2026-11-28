@@ -1,4 +1,6 @@
+#include "PlusDebug.h"
 #include "OrbitCamera.h"
+#include "CameraShake.h"
 #include "PlusConfig.h"
 #include <mc2hook/mc2hook.h>
 #include <age/vector/matrix34.h>
@@ -58,7 +60,7 @@ namespace {
         return Read(address, opcode) && opcode == 0xE8 && Read(address + 1, rel) &&
             address + 5 + rel == target;
     }
-    void NativeCamera(const Matrix34& matrix) { hook::StaticThunk<kSetCamera>::Call<void>(&matrix); }
+    void NativeCamera(const Matrix34& matrix) { PlusDebug::Scope debugScope(PlusDebug::NativeCameraCall); hook::StaticThunk<kSetCamera>::Call<void>(&matrix); }
     void NativeWorld(const Matrix34& matrix) { hook::StaticThunk<kSetWorld>::Call<void>(&matrix); }
     bool orbitEnabled = false;
     float orbitYawSpeed = 180.0f, orbitPitchSpeed = 90.0f;
@@ -191,13 +193,35 @@ namespace {
         orbitActive = true;
     }
     void __cdecl CameraHook(const Matrix34& original) {
+        PlusDebug::Scope debugScope(PlusDebug::OrbitUpdate);
         UpdateOrbit(original);
-        NativeCamera(orbitActive ? orbitMatrix : original);
+        if (PlusDebug::Enabled(PlusDebug::Orbit, PlusDebug::Verbose)) {
+            static ULONGLONG last=0; auto now=GetTickCount64();
+            if(now-last>=500) { last=now; PlusDebug::Log(PlusDebug::Orbit,PlusDebug::Verbose,"orbitActive=%d blocked=%d",int(orbitActive),int(blocked)); }
+        }
+        const Matrix34& base = orbitActive ? orbitMatrix : original;
+        uintptr_t sim = 0;
+        Vector3 pivot, velocity;
+        if (CameraShake::Enabled() && !blocked && GameplayAllowed() && ReadPlayer(sim, pivot, velocity)) {
+            pivot.Y += 0.75f;
+            const float distanceSq = (original.GetRow(3) - pivot).Mag2();
+            if (distanceSq > 2.25f && distanceSq < 625.0f) {
+                NativeCamera(CameraShake::Apply(base, sim, velocity,
+                    OrbitClamp(datTimeManager::GetActualSeconds(), 0.0f, 0.05f), orbitActive));
+                return;
+            }
+        }
+        CameraShake::Reset();
+        NativeCamera(base);
     }
     void __cdecl OtherCameraHook(const Matrix34& original) {
-        NativeCamera(orbitActive ? orbitMatrix : original);
+        PlusDebug::Scope debugScope(PlusDebug::SecondaryCamera);
+        Matrix34 base, shaken;
+        if (CameraShake::GetMatrices(base, shaken)) NativeCamera(shaken);
+        else NativeCamera(orbitActive ? orbitMatrix : original);
     }
     void __cdecl SkyWorldHook(const Matrix34& original) {
+        PlusDebug::Scope debugScope(PlusDebug::Sky);
         if (!orbitActive) { NativeWorld(original); return; }
         Matrix34 sky = original;
         sky.SetRow(3, orbitMatrix.GetRow(3));
@@ -219,10 +243,12 @@ void OrbitCamera::Install() {
         orbitMinElevation = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "MinElevation", -10.0f), -75.0f, 30.0f);
     blocked = HookConfig::GetBool("Graphics", "MirrorMode", false) ||
         HookConfig::GetBool("General", "SpeedrunMode", false);
-    if (!orbitEnabled || blocked) return;
+    CameraShake::Install();
+    if ((!orbitEnabled && !CameraShake::Enabled()) || blocked) return;
     // Refuse to overwrite unknown instructions or another camera hook.
     if (!IsNativeCall(0x517C3F, kSetCamera) || !IsNativeCall(0x57C36A, kSetCamera) ||
         !IsNativeCall(0x520662, kSetWorld) || !IsNativeCall(0x5206C3, kSetWorld)) {
+        PlusDebug::Log(PlusDebug::Orbit,PlusDebug::Error,"Incompatible native call sites");
         hook_output("OrbitCamera: incompatible native call sites; not installed");
         return;
     }
@@ -230,4 +256,5 @@ void OrbitCamera::Install() {
     InstallCallback("Orbit Camera", "Secondary camera", &OtherCameraHook, {cb::call(0x57C36A)});
     InstallCallback("Orbit Camera", "Sky and stars", &SkyWorldHook, {cb::call(0x520662), cb::call(0x5206C3)});
     installed = true;
+    PlusDebug::Log(PlusDebug::Orbit,PlusDebug::Info,"Camera hooks installed; orbit=%d shake=%d",int(orbitEnabled),int(CameraShake::Enabled()));
 }

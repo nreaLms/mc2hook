@@ -35,6 +35,7 @@
 #include <handlers/StateResearchHook.h>
 
 // MC2+
+#include <features/PlusDebug.h>
 #include <features/OrbitCamera.h>
 #include <features/LightTrails.h>
 
@@ -69,7 +70,7 @@ static void InstallMainHandlers()
 {    
     InstallHandler<REHandler>("RE Handler");
 
-    InstallHandler<CustomExceptionHandler>("Custom Exception Handler");
+    InstallHandler<PlusDebugHandler>("MC2Plus Debug");
     InstallHandler<PrinterHandler>("Printer Handler");
     InstallHandler<zipInitHandler>("ZIP Handler");
     InstallHandler<zipEnumHandler>("ZIP Enum Handler");
