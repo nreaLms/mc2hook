@@ -1,4 +1,5 @@
 #include "MotionBlur.h"
+#include "BoostVignette.h"
 #include "PlusConfig.h"
 #include "PlusDebug.h"
 #include <mc2hook/mc2hook.h>
@@ -191,6 +192,7 @@ namespace {
     }
     HRESULT WINAPI Reset(IDirect3DDevice9* dev,D3DPRESENT_PARAMETERS* p) {
         if(dev==resourceDevice) { ReleaseResources(); ResetEnvelope(); }
+        BoostVignette::Reset();
         attempted=false; return originalReset(dev,p);
     }
     bool EnsureDeviceHooks(IDirect3DDevice9* dev) {
@@ -278,7 +280,7 @@ namespace {
     void __cdecl HudSetup() {
         if(!busy&&!attempted) {
             auto* dev=gfxState::lpD3DDevice.get();
-            if(dev&&EnsureDeviceHooks(dev)) { attempted=true; Render(dev); }
+            if(dev&&EnsureDeviceHooks(dev)) { attempted=true; if(cfg.speedEnabled||cfg.boostEnabled) Render(dev); BoostVignette::Render(dev); }
             else SetNativeSSTSuppressed(false);
         }
         reinterpret_cast<void(__cdecl*)()>(NativeHud)();
@@ -288,7 +290,8 @@ void MotionBlur::Install() {
     if(installed) return;
     cfg.speedEnabled=PlusConfig::GetBool("SpeedBlur","EnableSpeedBlur",false);
     cfg.boostEnabled=PlusConfig::GetBool("BoostBlur","EnableBoostBlur",false);
-    if(!cfg.speedEnabled&&!cfg.boostEnabled) return;
+    BoostVignette::Install();
+    if(!cfg.speedEnabled&&!cfg.boostEnabled&&!BoostVignette::Enabled()) return;
     if(reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))!=0x400000) return;
     unsigned char opcode=0; int32_t rel=0;
     if(!Read(HudCall,opcode)||opcode!=0xE8||!Read(HudCall+1,rel)||HudCall+5+rel!=NativeHud) {

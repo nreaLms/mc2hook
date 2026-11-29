@@ -158,6 +158,7 @@
   <ItemGroup>
     <ClInclude Include="age\age.h" />
     <ClInclude Include="features\BoostFOV.h" />
+    <ClInclude Include="features\BoostVignette.h" />
     <ClInclude Include="features\CameraShake.h" />
     <ClInclude Include="features\LightTrails.h" />
     <ClInclude Include="features\MotionBlur.h" />
@@ -357,6 +358,7 @@
   <ItemGroup>
     <ClCompile Include="age\age.cpp" />
     <ClCompile Include="features\BoostFOV.cpp" />
+    <ClCompile Include="features\BoostVignette.cpp" />
     <ClCompile Include="features\CameraShake.cpp" />
     <ClCompile Include="features\LightTrails.cpp" />
     <ClCompile Include="features\MotionBlur.cpp" />
