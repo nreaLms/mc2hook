@@ -16,6 +16,8 @@
 #include <age/input/keyboard.h>
 #include <dinput.h>
 
+// MC2+
+#include <features/BoostFOV.h>
 
 void camTrackCS::UpdateSS()
 {
@@ -81,13 +83,15 @@ void camTrackCS::UpdateSS()
     float v4 = math::EaseIn(v12);
     float fov = m_SSFOVMin + (m_SSFOVMax - m_SSFOVMin) * v4;
 
+    const float baseFov = fov;
+
     if (m_CarSim->m_SSTurbo)
         fov += m_CarSim->m_SSTurbo->dword_3c;
 
     if (m_CarSim->m_Nitro)
         fov += m_CarSim->m_Nitro->dword_2c;
 
-    m_CurrentFOV = fov;
+    m_CurrentFOV = BoostFOV::Compose(m_CarSim, baseFov, fov);
 
     v8 = v4 * (m_SSDistScale - 1.0) + 1.0;
     m_SomeSSDistMin = m_SSDistMin * v8;

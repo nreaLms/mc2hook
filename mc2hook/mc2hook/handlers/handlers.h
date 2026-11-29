@@ -39,6 +39,7 @@
 #include <features/OrbitCamera.h>
 #include <features/LightTrails.h>
 #include <features/MotionBlur.h>
+#include <features/BoostFOV.h>
 
 // Installed before engine init
 static void InstallHandlersPreEngineInit()
@@ -62,6 +63,7 @@ static void InstallHandlersPostEngineInit()
     InstallHandler<OrbitCamera>("Orbit Camera");
     InstallHandler<LightTrails>("Light Trails");
     InstallHandler<MotionBlur>("Motion Blur");
+    InstallHandler<BoostFOV>("Boost FOV");
 
     //InstallHandler<TestPanelHandler>("Panel Handler (Keyboard input test really)");
     //InstallHandler<OnlineBangersHandler>("Online Bangers Handler");
