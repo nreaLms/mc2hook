@@ -38,6 +38,7 @@
 #include <features/PlusDebug.h>
 #include <features/OrbitCamera.h>
 #include <features/LightTrails.h>
+#include <features/MotionBlur.h>
 
 // Installed before engine init
 static void InstallHandlersPreEngineInit()
@@ -60,6 +61,7 @@ static void InstallHandlersPostEngineInit()
     // MC2+
     InstallHandler<OrbitCamera>("Orbit Camera");
     InstallHandler<LightTrails>("Light Trails");
+    InstallHandler<MotionBlur>("Motion Blur");
 
     //InstallHandler<TestPanelHandler>("Panel Handler (Keyboard input test really)");
     //InstallHandler<OnlineBangersHandler>("Online Bangers Handler");
