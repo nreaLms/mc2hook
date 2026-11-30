@@ -8,6 +8,9 @@
 #include <age/input/joystick.h>
 #include <age/data/args.h>
 
+// MC2+
+#include <features/PlusConfig.h>
+
 declfield(gfxPipeline::m_iWidth) = 0x674FAC;         // int
 declfield(gfxPipeline::m_iHeight) = 0x674FB0;        // int
 declfield(gfxPipeline::m_X) = 0x85839C;              // int
@@ -156,6 +159,19 @@ LRESULT APIENTRY gfxPipeline::gfxWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam,
     //    break;
     //}
     //}
+
+    // Hide only the system cursor over the active game client area.
+    // Do not change the thread-wide ShowCursor counter or mouse input.
+    static const bool hideWindowsCursor =
+        PlusConfig::GetBool("Interface", "HideWindowsCursor", true);
+
+    if (hideWindowsCursor && uMsg == WM_SETCURSOR &&
+        LOWORD(lParam) == HTCLIENT &&
+        GetAncestor(GetForegroundWindow(), GA_ROOT) == GetAncestor(hWnd, GA_ROOT))
+    {
+        ::SetCursor(nullptr);
+        return TRUE;
+    }
 
     return $gfxPipeline_gfxWindowProc(hWnd, uMsg, wParam, lParam); // Call original
 }
