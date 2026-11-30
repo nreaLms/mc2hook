@@ -1,5 +1,6 @@
 #include "PlusDebug.h"
 #include "LightTrails.h"
+#include "ExhaustVFX.h"
 #include "CameraShake.h"
 #include <age/vector/matrix34.h>
 #include "PlusConfig.h"
@@ -300,6 +301,9 @@ class LightTrailsImpl {
     }
     static void __cdecl Draw(int mode,const Sprite* sprites,const Meta* meta,int count) {
         { PlusDebug::Scope scope(PlusDebug::TrailNative); reinterpret_cast<DrawFn>(0x5FB7E0)(mode,sprites,meta,count); }
+        ExhaustVFX::Render(mode);
+        static const bool trailsEnabled=PlusConfig::GetBool("LightTrails","EnableLightTrails",false);
+        if(!trailsEnabled) return;
         PlusDebug::Scope scope(PlusDebug::TrailRender);
         auto& b=State(); auto* game=mcGameState::Instance.get();
         if(!game || game->m_CurrentState!=GameState::Game || game->m_IsPaused || game->m_IsPausedLocally || datTimeManager::SpeedrunMode) { b.valid=b.seen=false; return; }
@@ -463,7 +467,8 @@ class LightTrailsImpl {
     }
 public:
     static void Install() {
-        if(!PlusConfig::GetBool("LightTrails","EnableLightTrails",false)) return;
+        ExhaustVFX::Install();
+        if(!PlusConfig::GetBool("LightTrails","EnableLightTrails",false) && !ExhaustVFX::Enabled()) return;
         if(reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))!=0x400000) { hook_output("[LightTrails] Unsupported executable base.\n"); return; }
         const unsigned char expected[]={0xE8,0xD6,0xCF,0x0D,0x00};
         if(std::memcmp(reinterpret_cast<const void*>(0x51E805),expected,sizeof(expected))!=0) { hook_output("[LightTrails v0.6.5] Unsupported call site.\n"); return; }

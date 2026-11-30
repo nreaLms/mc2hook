@@ -157,9 +157,11 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClInclude Include="age\age.h" />
+    <ClInclude Include="core\ResourceManager.h" />
     <ClInclude Include="features\BoostFOV.h" />
     <ClInclude Include="features\BoostVignette.h" />
     <ClInclude Include="features\CameraShake.h" />
+    <ClInclude Include="features\ExhaustVFX.h" />
     <ClInclude Include="features\LightTrails.h" />
     <ClInclude Include="features\MotionBlur.h" />
     <ClInclude Include="features\OrbitCamera.h" />
@@ -357,9 +359,11 @@
   </ItemGroup>
   <ItemGroup>
     <ClCompile Include="age\age.cpp" />
+    <ClCompile Include="core\ResourceManager.cpp" />
     <ClCompile Include="features\BoostFOV.cpp" />
     <ClCompile Include="features\BoostVignette.cpp" />
     <ClCompile Include="features\CameraShake.cpp" />
+    <ClCompile Include="features\ExhaustVFX.cpp" />
     <ClCompile Include="features\LightTrails.cpp" />
     <ClCompile Include="features\MotionBlur.cpp" />
     <ClCompile Include="features\OrbitCamera.cpp" />

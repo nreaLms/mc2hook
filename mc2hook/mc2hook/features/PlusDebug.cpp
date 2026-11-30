@@ -13,9 +13,9 @@ namespace {
     bool enabled=false, capture=false, dump=false;
     int level=2;
     bool channels[PlusDebug::Count]={};
-    const char* names[]={"Core","OrbitCamera","LightTrails","SpeedShake","LandingShake","BoostShake","BurnoutShake","CollisionShake","MotionBlur","BoostFOV","BoostVignette"};
+    const char* names[]={"Core","OrbitCamera","LightTrails","SpeedShake","LandingShake","BoostShake","BurnoutShake","CollisionShake","MotionBlur","BoostFOV","BoostVignette","ExhaustVFX"};
     const char* levels[]={"ERROR","WARN","INFO","VERBOSE"};
-    const char* stages[]={"Idle","OrbitUpdate","ShakeUpdate","NativeCamera","SecondaryCamera","Sky","TrailNative","TrailRender","LandingRead","BoostRead","BurnoutRead","CollisionUpdate","ShakeMatrix","BlurRender","FovProjection","VignetteRender"};
+    const char* stages[]={"Idle","OrbitUpdate","ShakeUpdate","NativeCamera","SecondaryCamera","Sky","TrailNative","TrailRender","LandingRead","BoostRead","BurnoutRead","CollisionUpdate","ShakeMatrix","BlurRender","FovProjection","VignetteRender","ExhaustRender"};
     __declspec(thread) LONG stage=PlusDebug::Idle;
     __declspec(thread) LONG lastStage=PlusDebug::Idle;
     SRWLOCK lock=SRWLOCK_INIT;
