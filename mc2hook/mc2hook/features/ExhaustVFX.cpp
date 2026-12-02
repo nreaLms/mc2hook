@@ -31,6 +31,8 @@ struct Mat44 { float m[4][4]; };
 static_assert(sizeof(Mat34)==48,"MTX layout");
 struct Vertex { float x,y,z,rhw; DWORD color; float u,v; };
 struct Config { bool enabled=false, up=true, down=false, release=false; float rpm=.75f, throttle=.65f, duration=.20f, size=.25f, intensity=1, cooldown=.18f; bool flash=true; float flashDuration=.10f, flashSize=.15f, flashIntensity=.80f; bool sound=true; float soundVolume=.80f; } cfg;
+bool turboEnabled=true, turboDown=false, datReady=false;
+float turboVolume=.80f;
 Mat34 pivots[2]={};
 IDirect3DDevice9* textureDevice=nullptr;
 constexpr unsigned FlameFrameCount=14;
@@ -132,6 +134,10 @@ bool NativeSFXGain(float& gain){
 // Independent DirectSound playback with native SFX gain synchronization.
 // PCM resources are signed 16-bit little-endian, mono, 22050 Hz.
 struct PopAudio {
+    bool turbo=false;
+    explicit PopAudio(bool isTurbo=false):turbo(isTurbo){}
+    bool Enabled() const { return turbo?turboEnabled:cfg.sound; }
+    float Volume() const { return turbo?turboVolume:cfg.soundVolume; }
     IDirectSound8* device=nullptr;
     IDirectSoundBuffer* voices[5][2]={};
     unsigned nextVoice[5]={};
@@ -146,10 +152,10 @@ struct PopAudio {
             if(!warnedGain){PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Warning,"Native SFX gain unavailable; backfire audio muted");warnedGain=true;}
             return 0;
         }
-        warnedGain=false;return Clamp(native*cfg.soundVolume,0,1);
+        warnedGain=false;return Clamp(native*Volume(),0,1);
     }
     void Init(){
-        if(attempted||!cfg.sound||cfg.soundVolume<=0)return; attempted=true;
+        if(attempted||!Enabled()||Volume()<=0)return; attempted=true;
         HWND window=GetForegroundWindow(); DWORD pid=0;
         if(window)GetWindowThreadProcessId(window,&pid);
         if(!window||pid!=GetCurrentProcessId())window=GetDesktopWindow();
@@ -159,8 +165,8 @@ struct PopAudio {
         }
         WAVEFORMATEX fmt={};fmt.wFormatTag=WAVE_FORMAT_PCM;fmt.nChannels=1;
         fmt.nSamplesPerSec=22050;fmt.wBitsPerSample=16;fmt.nBlockAlign=2;fmt.nAvgBytesPerSec=44100;
-        for(unsigned i=0;i<5;++i){
-            char name[80];sprintf_s(name,"sounds/exhaust/backfire_pop_%02u.pcm",i+1);
+        for(unsigned i=0;i<(turbo?1u:5u);++i){
+            char name[80];if(turbo) sprintf_s(name,"sounds/turbo/dump_valve.pcm"); else sprintf_s(name,"sounds/exhaust/backfire_pop_%02u.pcm",i+1);
             std::vector<unsigned char> data;
             if(!ResourceManager::Read(name,data)||data.size()<4||data.size()>44100||data.size()%2)continue;
             DSBUFFERDESC desc={};desc.dwSize=sizeof(desc);desc.dwFlags=DSBCAPS_CTRLVOLUME|DSBCAPS_GETCURRENTPOSITION2;
@@ -175,10 +181,10 @@ struct PopAudio {
             }
             if(voices[i][0]||voices[i][1])available.push_back(i);
         }
-        PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Info,"Backfire audio: %u samples ready",static_cast<unsigned>(available.size()));
+        PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Info,"%s audio: %u samples ready",turbo?"Knight turbo":"Backfire",static_cast<unsigned>(available.size()));
     }
     bool SyncVolume(){
-        if(!cfg.sound||available.empty())return false;
+        if(!Enabled()||available.empty())return false;
         const float gain=CurrentGain();
         const LONG volume=gain<=0.00001f?DSBVOLUME_MIN:static_cast<LONG>(Clamp(2000.0f*std::log10(gain),float(DSBVOLUME_MIN),0));
         if(volume!=lastVolume){
@@ -200,7 +206,28 @@ struct PopAudio {
         if(FAILED(hr))PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Warning,"Backfire sound playback failed: 0x%08X",static_cast<unsigned>(hr));
     }
     void Stop(){for(auto& sample:voices)for(auto* voice:sample)if(voice)voice->Stop();}
-} popAudio;
+} popAudio, turboAudio(true);
+void UpdateTurbo(){
+    static uintptr_t oldEntity=0,oldSim=0,oldTrans=0;
+    static int oldGear=-1;
+    static ULONGLONG oldTick=0;
+    static unsigned oldFrame=0;
+    static bool seenFrame=false;
+    uintptr_t state=0,manager=0,player=0,entity=0,sim=0,trans=0;
+    int mode=0,count=0,car=0,gear=0; unsigned char network=0,pause1=0,pause2=0;
+    if(!turboEnabled||!Read(0x6C3421,network)||network||!Read(0x6C3890,state)||!state||!Read(state+4,mode)||mode!=2||!Read(state+8,pause1)||pause1||!Read(state+9,pause2)||pause2||datTimeManager::SpeedrunMode||
+       !Read(0x6C2FF4,car)||car!=23||!Read(0x69585C,manager)||!manager||!Read(manager+0x28,count)||count!=1||!Read(manager+8,player)||!player||!Read(player+0x10,entity)||!entity||!Read(entity+0x48,sim)||!sim||!Read(sim+0x18,trans)||!trans||!Read(trans+offsetof(vehTransmission,m_CurrentGear),gear)||gear<0||gear>7){
+        oldEntity=oldSim=oldTrans=0;oldGear=-1;oldTick=0;seenFrame=false;turboAudio.Stop();return;
+    }
+    unsigned frame=Timer::s_LastFrameTick.get();if(seenFrame&&frame==oldFrame)return;seenFrame=true;oldFrame=frame;
+    const auto now=GetTickCount64();
+    turboAudio.SyncVolume();
+    if(oldEntity==entity&&oldSim==sim&&oldTrans==trans&&oldTick&&now-oldTick<=250&&oldGear>=2&&gear>=2&&gear!=oldGear&&(gear>oldGear||turboDown)){
+        turboAudio.Play();
+        PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Info,"Knight turbo shift %d -> %d",oldGear,gear);
+    }
+    oldEntity=entity;oldSim=sim;oldTrans=trans;oldGear=gear;oldTick=now;
+}
 void Emit(){
     flameAge=0;lockout=cfg.cooldown;
     if(cfg.sound)popAudio.Play();
@@ -241,6 +268,9 @@ DWORD Tint(float alpha){return (DWORD(Clamp(alpha,0,1)*255+.5f)<<24)|0x00ffffff;
 
 static void ReloadExhaustSettings(){
     static unsigned seen=~0u; auto gen=PlusConfig::Generation(); if(seen==gen)return; seen=gen;
+    turboEnabled=PlusConfig::GetBool("TurboSound","EnableTurboSound",true);
+    turboDown=PlusConfig::GetBool("TurboSound","OnDownshift",false);
+    turboVolume=Clamp(PlusConfig::GetFloat("TurboSound","SoundVolume",.80f),0,1);
     cfg.enabled=PlusConfig::GetBool("ExhaustVFX","EnableExhaustVFX",false)&&PlusConfig::GetBool("Backfire","EnableBackfire",true);
     cfg.up=PlusConfig::GetBool("Backfire","OnUpshift",true);cfg.down=PlusConfig::GetBool("Backfire","OnDownshift",false);cfg.release=PlusConfig::GetBool("Backfire","OnThrottleRelease",false);
     cfg.rpm=Setting("MinRPMRatio",.75f,0,1.5f);cfg.throttle=Setting("MinThrottle",.65f,0,1);cfg.duration=Setting("FlameDuration",.20f,.02f,1);cfg.size=Setting("FlameSize",.25f,.03f,2);cfg.intensity=Setting("FlameIntensity",1,0,1);cfg.cooldown=Setting("Cooldown",.18f,.05f,2);
@@ -253,18 +283,22 @@ static void ReloadExhaustSettings(){
 }
 void ExhaustVFX::Install(){
     ReloadExhaustSettings();
-    if(!cfg.enabled)return;
+    // Open resources even if backfire is disabled, for independent turbo audio.
+    if(!cfg.enabled&&!turboEnabled)return;
     char path[MAX_PATH]={};DWORD len=GetModuleFileNameA(nullptr,path,MAX_PATH);if(!len||len>=MAX_PATH){cfg.enabled=false;return;}
     std::string root(path,len);auto slash=root.find_last_of("\\/");if(slash==std::string::npos){cfg.enabled=false;return;}root=root.substr(0,slash+1)+"mc2plus.dat";
     if(!ResourceManager::Open(root)){cfg.enabled=false;PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Error,"Cannot open mc2plus.dat (missing or invalid archive); disabled");return;}
+    datReady=true;
     pivotsReady=ReadPivot("pivots/vp_viper_flame0.mtx",pivots[0])&&ReadPivot("pivots/vp_viper_flame1.mtx",pivots[1]);
     if(!pivotsReady){cfg.enabled=false;PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Error,"Viper pivots missing/invalid in mc2plus.dat; disabled");return;}
     PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Info,"Viper pilot initialized; shared glow hook; up=%d down=%d release=%d",int(cfg.up),int(cfg.down),int(cfg.release));
 }
-bool ExhaustVFX::Enabled(){return cfg.enabled;}
+bool ExhaustVFX::Enabled(){return datReady&&(cfg.enabled||turboEnabled);}
 void ExhaustVFX::Render(int mode){
-    if(mode!=1||!pivotsReady)return;
+    if(mode!=1||!datReady)return;
     ReloadExhaustSettings();
+    UpdateTurbo();
+    if(!pivotsReady)return;
     if(!cfg.enabled){popAudio.Stop();ResetSample();frameReady=false;return;}
     if(!cfg.sound)popAudio.Stop();
     PlusDebug::Scope scope(PlusDebug::ExhaustRender);
