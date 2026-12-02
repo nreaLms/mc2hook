@@ -40,6 +40,7 @@
 #include <features/LightTrails.h>
 #include <features/MotionBlur.h>
 #include <features/BoostFOV.h>
+#include <features/AnimationFix.h>
 
 // Installed before engine init
 static void InstallHandlersPreEngineInit()
@@ -64,6 +65,7 @@ static void InstallHandlersPostEngineInit()
     InstallHandler<LightTrails>("Light Trails");
     InstallHandler<MotionBlur>("Motion Blur");
     InstallHandler<BoostFOV>("Boost FOV");
+    InstallHandler<AnimationFixHandler>("Animation Fix");
 
     //InstallHandler<TestPanelHandler>("Panel Handler (Keyboard input test really)");
     //InstallHandler<OnlineBangersHandler>("Online Bangers Handler");
