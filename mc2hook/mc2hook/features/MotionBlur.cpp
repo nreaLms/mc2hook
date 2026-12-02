@@ -1,4 +1,5 @@
 #include "MotionBlur.h"
+#include "CarShadowFix.h"
 #include "BoostVignette.h"
 #include "PlusConfig.h"
 #include "PlusDebug.h"
@@ -282,7 +283,7 @@ namespace {
         }
         return hr;
     }
-    bool WantGeometryMask() { return cfg.debug || (cfg.protectVehicle && (cfg.cameraEnabled || cfg.boostEnabled)); }
+    bool WantGeometryMask() { return CarShadowFix::WantsDepth() || cfg.debug || (cfg.protectVehicle && (cfg.cameraEnabled || cfg.boostEnabled)); }
     bool GetPlayerModel(uintptr_t& model) {
         uintptr_t state=0,manager=0,player=0,entity=0; int mode=0,count=0;
         unsigned char pause=0,localPause=0,network=0;
@@ -290,6 +291,29 @@ namespace {
             Read(state+4,mode)&&mode==2&&Read(state+8,localPause)&&!localPause&&Read(state+9,pause)&&!pause&&
             Read(0x69585C,manager)&&manager&&Read(manager+0x28,count)&&count>=1&&count<=8&&
             Read(manager+8,player)&&player&&Read(player+0x10,entity)&&entity&&Read(entity+0x4C,model)&&model;
+    }
+    // Candidate early composition point: after the player main geometry pass.
+    // Use actual D3D view/projection, not the native scratch WVP at 0x858480.
+    void RenderEarlyShadow() {
+        if(busy||!CarShadowFix::WantsDepth()||cfg.depthView||cfg.velocityDebug||cfg.debug||
+           depthFailed||!depthCleared||!depthTexture||!depthSurface||!vehicleMaskTexture||maskFailed||
+           maskFrame!=frameSerial||maskEpoch!=capturedClears||!maskDraws||datTimeManager::SpeedrunMode) return;
+        auto* dev=depthDevice;
+        if(!dev||maskDevice!=dev||!IsCaptureTarget(dev)) return;
+        IDirect3DSurface9* rt=nullptr; IDirect3DSurface9* ds=nullptr;
+        const bool valid=SUCCEEDED(dev->GetRenderTarget(0,&rt))&&rt&&rt==maskSceneTarget&&
+            SUCCEEDED(dev->GetDepthStencilSurface(&ds))&&ds==depthSurface;
+        Release(rt); Release(ds);
+        if(!valid) return;
+        D3DMATRIX view={},projection={}; MVMatrix v={},p={},inv={};
+        if(FAILED(dev->GetTransform(D3DTS_VIEW,&view))||FAILED(dev->GetTransform(D3DTS_PROJECTION,&projection))) return;
+        memcpy(&v,&view,sizeof(v)); memcpy(&p,&projection,sizeof(p));
+        const MVMatrix vp=MultiplyMV(v,p);
+        if(!FiniteMV(vp)||!InvertMV(vp,inv)) return;
+        // Avoid drawing into the vehicle mask or redirecting depth while composing.
+        busy=true;
+        CarShadowFix::Render(dev,depthTexture,depthSurface,vehicleMaskTexture,frameSerial,capturedClears,&inv.m[0][0]);
+        busy=false;
     }
     void __fastcall PlayerCarCull(void* self,void*,int pass) {
         if(maskThread!=GetCurrentThreadId() || !WantGeometryMask()) { originalCarCull(self,pass); return; }
@@ -299,8 +323,10 @@ namespace {
         const bool old=playerCull;
         playerCull=cachedModel&&reinterpret_cast<uintptr_t>(self)==cachedModel+0xC;
         if(playerCull) { ++playerCullCalls; maskPasses|=static_cast<unsigned>(pass); }
+        const bool early=playerCull&&pass==0x20;
         originalCarCull(self,pass);
         playerCull=old;
+        if(early) RenderEarlyShadow();
     }
     void InstallVehicleCull() {
         // rmcCarModel's secondary vtable at model+0xC; slot 1 is a thiscall with one stack argument.
@@ -633,6 +659,7 @@ namespace {
             Release(current);
         }
         ReleaseDepth();
+        CarShadowFix::Reset();
         BoostVignette::Reset();
         attempted=false; return originalReset(dev,p);
     }
@@ -844,7 +871,7 @@ namespace {
     cfg.kickDuration=F("BoostBlur","KickDuration",.30f,.01f,3);
     cfg.depthEdgeThreshold=F("CameraMotionBlur","DepthEdgeThreshold",.20f,.01f,.49f);
     cfg.debug=int(F("CameraMotionBlur","DebugMask",0,0,1));
-    cfg.depthDebug=cfg.depthView||cfg.velocityDebug||cfg.cameraEnabled||(cfg.protectVehicle&&cfg.boostEnabled)||cfg.debug;
+    cfg.depthDebug=CarShadowFix::WantsDepth()||cfg.depthView||cfg.velocityDebug||cfg.cameraEnabled||(cfg.protectVehicle&&cfg.boostEnabled)||cfg.debug;
         if(oldBoost!=cfg.boostEnabled) ResetBoost();
         else if(kickAge>=oldDuration) kickAge=cfg.kickDuration;
         if(!cfg.cameraEnabled&&!cfg.boostEnabled&&!cfg.depthDebug) ResetEnvelope();
@@ -874,4 +901,21 @@ void MotionBlur::Install() {
     InstallVehicleCull();
     installed=true;
     PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,"CameraMotionBlur v1.0 PreHUD hook installed at 0x%08X; camera=%d samples=%d",(unsigned)HudCall,cfg.cameraEnabled,cfg.cameraSamples);
+}
+
+// Called from the native shadow draw; only the real player cull and current scene depth qualify.
+bool ShadowDepthBridge::Capture(IDirect3DDevice9* dev) {
+    if(!playerCull || busy || cfg.depthView || cfg.velocityDebug || cfg.debug || depthFailed || !depthCleared ||
+       dev!=depthDevice || !depthSurface || !IsCaptureTarget(dev) || datTimeManager::SpeedrunMode) return false;
+    IDirect3DSurface9* bound=nullptr;
+    bool ok=SUCCEEDED(dev->GetDepthStencilSurface(&bound)) && bound==depthSurface;
+    Release(bound);
+    if(!ok) return false;
+    uintptr_t model=0, sim=0;
+    float size[3]={};
+    // rmcCarModel::m_CarSim at 0x74; vehChassis::m_Size at 0xBC.
+    if(!GetPlayerModel(model)||!Read(model+0x74,sim)||!sim||!Read(sim+0xBC,size)) {
+        size[0]=size[2]=0.f;
+    }
+    return CarShadowFix::Capture(dev,frameSerial,capturedClears,size[0],size[2]);
 }

@@ -41,6 +41,7 @@
 #include <features/MotionBlur.h>
 #include <features/BoostFOV.h>
 #include <features/AnimationFix.h>
+#include <features/CarShadowFix.h>
 
 // Installed before engine init
 static void InstallHandlersPreEngineInit()
@@ -66,6 +67,7 @@ static void InstallHandlersPostEngineInit()
     InstallHandler<MotionBlur>("Motion Blur");
     InstallHandler<BoostFOV>("Boost FOV");
     InstallHandler<AnimationFixHandler>("Animation Fix");
+    InstallHandler<CarShadowFixHandler>("Car Shadow Fix");
 
     //InstallHandler<TestPanelHandler>("Panel Handler (Keyboard input test really)");
     //InstallHandler<OnlineBangersHandler>("Online Bangers Handler");
