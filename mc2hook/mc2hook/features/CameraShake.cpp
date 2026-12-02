@@ -21,6 +21,7 @@ namespace {
     bool nitroWasActive = false, sstWasActive = false;
     const vehNitro* previousNitro = nullptr;
     unsigned short previousNitroCharges = 0;
+    float boostFrequency = 13.0f;
     float boostIntensity = 1.0f, boostKickIntensity = 2.5f, boostKickDuration = 0.30f;
     float boostShakeWeight = 0.0f, boostKickAge = 1.0f, boostShakeTime = 0.0f;
     bool burnoutEnabled = false;
@@ -257,7 +258,7 @@ namespace {
             boostKickAge = OrbitClamp(boostKickAge + dt, 0.0f, boostKickDuration);
             const float kickT = boostKickAge / boostKickDuration;
             const float kick = kickT < 1.0f ? boostKickIntensity * sinf(3.14159265f * kickT) * sinf(3.14159265f * kickT) : 0.0f;
-            boostShakeTime = fmodf(boostShakeTime + dt * 6.28318530718f, 6.28318530718f);
+            boostShakeTime = fmodf(boostShakeTime + dt * (boostFrequency / 13.0f) * 6.28318530718f, 6.28318530718f);
             const float amp = (boostIntensity * boostShakeWeight + kick) * 0.01745329252f;
             boostYaw = amp * (0.55f * sinf(boostShakeTime * 11.0f) + 0.30f * sinf(boostShakeTime * 7.0f));
             boostPitch = amp * (0.65f * sinf(boostShakeTime * 13.0f) + 0.35f * sinf(boostShakeTime * 9.0f));
@@ -306,6 +307,8 @@ void CameraShake::Install() {
         hook_output("[LandingShake] v0.5.2b enabled=%d debug=%d intensity=%.2f duration=%.2f", int(landingEnabled), int(landingDebug), landingIntensity, landingDuration);
         boostShakeEnabled = PlusConfig::GetBool("BoostShake", "EnableBoostShake", false);
         boostIntensity = PlusConfig::GetFloat("BoostShake", "Intensity", 1.0f);
+        boostFrequency = PlusConfig::GetFloat("BoostShake", "Frequency", 13.0f);
+        boostFrequency = std::isfinite(boostFrequency) ? OrbitClamp(boostFrequency, 0.1f, 20.0f) : 13.0f;
         boostKickIntensity = PlusConfig::GetFloat("BoostShake", "KickIntensity", 2.5f);
         boostKickDuration = PlusConfig::GetFloat("BoostShake", "KickDuration", 0.30f);
         boostIntensity = std::isfinite(boostIntensity) ? OrbitClamp(boostIntensity, 0.0f, 3.0f) : 1.0f;
