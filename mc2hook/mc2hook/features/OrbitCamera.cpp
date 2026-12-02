@@ -1,6 +1,7 @@
 #include "PlusDebug.h"
 #include "OrbitCamera.h"
 #include "CameraShake.h"
+#include "ControllerVibration.h"
 #include "PlusConfig.h"
 #include <mc2hook/mc2hook.h>
 #include <age/vector/matrix34.h>
@@ -216,7 +217,10 @@ namespace {
         const Matrix34& base = orbitActive ? orbitMatrix : original;
         uintptr_t sim = 0;
         Vector3 pivot, velocity;
-        if (CameraShake::Enabled() && !blocked && GameplayAllowed() && ReadPlayer(sim, pivot, velocity)) {
+        const bool playerValid = !blocked && GameplayAllowed() && ReadPlayer(sim, pivot, velocity);
+        if (playerValid && ControllerVibration::Enabled()) ControllerVibration::Update(sim, velocity);
+        else ControllerVibration::Reset();
+        if (CameraShake::Enabled() && playerValid) {
             pivot.Y += 0.75f;
             const float distanceSq = (original.GetRow(3) - pivot).Mag2();
             if (distanceSq > 2.25f && distanceSq < 625.0f) {
@@ -249,7 +253,7 @@ void OrbitCamera::Install() {
     blocked = HookConfig::GetBool("Graphics", "MirrorMode", false) ||
         HookConfig::GetBool("General", "SpeedrunMode", false);
     CameraShake::Install();
-    if ((!orbitEnabled && !CameraShake::Enabled()) || blocked) return;
+    if ((!orbitEnabled && !CameraShake::Enabled() && !ControllerVibration::Enabled()) || blocked) return;
     // Refuse to overwrite unknown instructions or another camera hook.
     if (!IsNativeCall(0x517C3F, kSetCamera) || !IsNativeCall(0x57C36A, kSetCamera) ||
         !IsNativeCall(0x520662, kSetWorld) || !IsNativeCall(0x5206C3, kSetWorld)) {
