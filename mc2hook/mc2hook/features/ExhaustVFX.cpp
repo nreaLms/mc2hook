@@ -22,7 +22,7 @@
 #include <vector>
 
 namespace {
-// Experimental single-player Viper pilot. Read-only game sampling; no native
+// Single-player backfire with native exhaust outlets. Read-only game sampling; no native
 // emitter or boost structure is modified. Row-vector matrices as in the SDK.
 static_assert(sizeof(void*)==4,"ExhaustVFX requires Win32");
 struct Vec { float x,y,z; };
@@ -33,14 +33,16 @@ struct Vertex { float x,y,z,rhw; DWORD color; float u,v; };
 struct Config { bool enabled=false, up=true, down=false, release=false; float rpm=.75f, throttle=.65f, duration=.20f, size=.25f, intensity=1, cooldown=.18f; bool flash=true; float flashDuration=.10f, flashSize=.15f, flashIntensity=.80f; bool sound=true; float soundVolume=.80f; } cfg;
 bool turboEnabled=true, turboDown=false, datReady=false;
 float turboVolume=.80f;
-Mat34 pivots[2]={};
+Mat34 viperPivots[2]={};
+int previousCar=-1;
+uintptr_t previousModel=0;
 IDirect3DDevice9* textureDevice=nullptr;
 constexpr unsigned FlameFrameCount=14;
 IDirect3DTexture9* flameFrames[FlameFrameCount]={};
 constexpr unsigned FlashFrameCount=14;
 IDirect3DTexture9* flashFrames[FlashFrameCount]={};
 bool flashReady=false;
-bool pivotsReady=false, attemptedTextures=false, texturesReady=false;
+bool viperPivotsReady=false, attemptedTextures=false, texturesReady=false;
 uintptr_t previousEntity=0,previousSim=0;
 bool sampleReady=false, frameReady=false;
 unsigned previousFrame=0;
@@ -60,7 +62,7 @@ Vec Transform(const Mat34& m,Vec v){return Add(Rotate(m,v),m.row[3]);}
 bool ValidMatrix(const Mat34& m){for(auto v:m.row)if(!Finite(v))return false;for(int i=0;i<3;++i){auto v=m.row[i];float n=v.x*v.x+v.y*v.y+v.z*v.z;if(n<.01f||n>25)return false;}return true;}
 template<class T> bool Read(uintptr_t a,T& v){SIZE_T got=0;return a&&ReadProcessMemory(GetCurrentProcess(),reinterpret_cast<const void*>(a),&v,sizeof(v),&got)&&got==sizeof(v);}
 template<class T> void Release(T*& p){if(p){p->Release();p=nullptr;}}
-void ResetSample(){sampleReady=false;previousEntity=previousSim=0;previousTick=0;flameAge=100;lockout=0;}
+void ResetSample(){sampleReady=false;previousEntity=previousSim=previousModel=0;previousCar=-1;previousTick=0;flameAge=100;lockout=0;}
 void Status(const char* msg){auto now=GetTickCount64();if(!lastStatus||now-lastStatus>=2000){lastStatus=now;PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Verbose,"%s",msg);}}
 bool ReadPivot(const char* name,Mat34& m){std::vector<unsigned char> bytes;if(!ResourceManager::Read(name,bytes)||bytes.size()!=sizeof(m))return false;std::memcpy(&m,bytes.data(),sizeof(m));return ValidMatrix(m);}
 // DAT payload preserves the validated BGRA layout: width, height, texels.
@@ -95,20 +97,38 @@ bool EnsureTextures(IDirect3DDevice9* dev){
     if(!texturesReady)PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Error,"Flame texture unavailable; rendering disabled");
     return texturesReady;
 }
-struct Player {uintptr_t entity=0,sim=0;Mat34 model={};int gear=0;float rpm=0, throttle=0;};
+struct Player {uintptr_t entity=0,sim=0,modelPtr=0;Mat34 model={};Mat34 pivots[2]={};unsigned pivotCount=0;int car=-1,gear=0;float rpm=0, throttle=0;};
+// Native model initialization at 4CE121..4CE199 registers flame0/flame1
+// via 5134A0. Constructor 513E00 allocates exactly two local Matrix34s
+// at +2D0 and +300; signed outlet count at +2BC, owning sim at +2B8.
+// Read only: no loader call, native allocation, or additional hook.
+bool NativeOutlets(Player& p){
+    uintptr_t exhaust=0,owner=0,vt=0; int16_t count=0;
+    if(!Read(p.entity+0x4C,p.modelPtr)||!p.modelPtr)return false;
+    if(p.car==9&&viperPivotsReady){p.pivots[0]=viperPivots[0];p.pivots[1]=viperPivots[1];p.pivotCount=2;return true;}
+    if(!Read(p.modelPtr+0x70,exhaust)||!exhaust||!Read(exhaust,vt)||vt!=0x648E00||
+       !Read(exhaust+0x2B8,owner)||owner!=p.sim||!Read(exhaust+0x2BC,count)||count<1||count>2)return false;
+    for(int i=0;i<count;++i){Mat34 m={};
+        if(!Read(exhaust+0x2D0+sizeof(Mat34)*i,m)||!ValidMatrix(m))continue;
+        const Vec t=m.row[3]; if(Dot(t,t)>100.0f||Dot(t,t)<0.0001f)continue;
+        p.pivots[p.pivotCount++]=m;
+    }
+    return p.pivotCount!=0;
+}
 bool Sample(Player& p){
     uintptr_t state=0,manager=0,player=0,collider=0,parent=0,engine=0,trans=0;int mode=0,count=0,car=0;unsigned char network=0,pause1=0,pause2=0;
     if(!Read(0x6C3421,network)||network||!Read(0x6C3890,state)||!state||!Read(state+4,mode)||mode!=2||!Read(state+8,pause1)||pause1||!Read(state+9,pause2)||pause2||datTimeManager::SpeedrunMode)return false;
-    // SDK VEHICLE_TYPE::vp_viper == 9. Race-config ID is a provisional identity
-    // check; we deliberately do not extrapolate these pivots to other models.
-    if(!Read(0x6C2FF4,car)||car!=9){char msg[100];sprintf_s(msg,"Waiting for Viper (race-config car ID %d; expected 9)",car);Status(msg);return false;}
+    if(!Read(0x6C2FF4,car))return false;
+    p.car=car;
     if(!Read(0x69585C,manager)||!manager||!Read(manager+0x28,count)||count!=1||!Read(manager+8,player)||!player||!Read(player+0x10,p.entity)||!p.entity||!Read(p.entity+0x48,p.sim)||!p.sim||!Read(p.sim+0x6C,collider)||!collider||!Read(collider+4,parent)||!parent||!Read(parent+0x10,p.model)||!ValidMatrix(p.model)){Status("Player/model transform unavailable");return false;}
     // Model Init in the SDK's ghost path uses this parent transform. Do not
     // substitute center-of-mass transform, which would offset the exhausts.
     float rpm=0,maxRPM=0;
     if(!Read(p.sim+0x14,engine)||!engine||!Read(p.sim+0x18,trans)||!trans||!Read(trans+offsetof(vehTransmission,m_CurrentGear),p.gear)||!Read(engine+offsetof(vehEngine,m_CurrentRPM),rpm)||!Read(engine+offsetof(vehEngine,m_MaxRPM),maxRPM)||!Read(p.sim+0x74,p.throttle)){Status("Engine/transmission sample unavailable");return false;}
     if(p.gear<0||p.gear>7||!std::isfinite(rpm)||!std::isfinite(maxRPM)||maxRPM<500||maxRPM>30000||!std::isfinite(p.throttle)){Status("Engine/transmission sample out of range");return false;}
-    p.rpm=Clamp(rpm/maxRPM,0,2);p.throttle=Clamp(p.throttle,0,1);return true;
+    p.rpm=Clamp(rpm/maxRPM,0,2);p.throttle=Clamp(p.throttle,0,1);
+    if(!NativeOutlets(p)){Status("No valid native exhaust outlets for player vehicle");return false;}
+    return true;
 }
 // Native SFX category gain, verified against the supplied MC2 executable.
 // 4277E0: SfxVolumeVar callback -> 53E1A0(category 0, slider/10).
@@ -289,25 +309,24 @@ void ExhaustVFX::Install(){
     std::string root(path,len);auto slash=root.find_last_of("\\/");if(slash==std::string::npos){cfg.enabled=false;return;}root=root.substr(0,slash+1)+"mc2plus.dat";
     if(!ResourceManager::Open(root)){cfg.enabled=false;PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Error,"Cannot open mc2plus.dat (missing or invalid archive); disabled");return;}
     datReady=true;
-    pivotsReady=ReadPivot("pivots/vp_viper_flame0.mtx",pivots[0])&&ReadPivot("pivots/vp_viper_flame1.mtx",pivots[1]);
-    if(!pivotsReady){cfg.enabled=false;PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Error,"Viper pivots missing/invalid in mc2plus.dat; disabled");return;}
-    PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Info,"Viper pilot initialized; shared glow hook; up=%d down=%d release=%d",int(cfg.up),int(cfg.down),int(cfg.release));
+    viperPivotsReady=ReadPivot("pivots/vp_viper_flame0.mtx",viperPivots[0])&&ReadPivot("pivots/vp_viper_flame1.mtx",viperPivots[1]);
+    PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Info,"All-vehicle backfire initialized; native outlets; Viper DAT pivots=%d; up=%d down=%d release=%d",int(viperPivotsReady),int(cfg.up),int(cfg.down),int(cfg.release));
 }
 bool ExhaustVFX::Enabled(){return datReady&&(cfg.enabled||turboEnabled);}
 void ExhaustVFX::Render(int mode){
     if(mode!=1||!datReady)return;
     ReloadExhaustSettings();
     UpdateTurbo();
-    if(!pivotsReady)return;
     if(!cfg.enabled){popAudio.Stop();ResetSample();frameReady=false;return;}
     if(!cfg.sound)popAudio.Stop();
     PlusDebug::Scope scope(PlusDebug::ExhaustRender);
     popAudio.SyncVolume();
     Player p;if(!Sample(p)){popAudio.Stop();ResetSample();frameReady=false;return;}
+
     auto* dev=gfxState::lpD3DDevice.get();D3DVIEWPORT9 vp={};if(!dev||!MainTarget(dev,vp)){Status("No compatible full-size depth target");return;}
     unsigned frame=Timer::s_LastFrameTick.get();if(frameReady&&frame==previousFrame)return;frameReady=true;previousFrame=frame;
     ULONGLONG now=GetTickCount64();
-    if(!sampleReady||previousEntity!=p.entity||previousSim!=p.sim||!previousTick||now-previousTick>250){ResetSample();sampleReady=true;previousEntity=p.entity;previousSim=p.sim;previousGear=p.gear;previousRPM=p.rpm;previousThrottle=p.throttle;previousTick=now;PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Info,"Player sample ready: gear=%d rpmRatio=%.2f throttle=%.2f",p.gear,p.rpm,p.throttle);return;}
+    if(!sampleReady||previousEntity!=p.entity||previousSim!=p.sim||previousModel!=p.modelPtr||previousCar!=p.car||!previousTick||now-previousTick>250){ResetSample();sampleReady=true;previousEntity=p.entity;previousSim=p.sim;previousModel=p.modelPtr;previousCar=p.car;previousGear=p.gear;previousRPM=p.rpm;previousThrottle=p.throttle;previousTick=now;PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Info,"Player sample ready: car=%d outlets=%u gear=%d rpmRatio=%.2f throttle=%.2f",p.car,p.pivotCount,p.gear,p.rpm,p.throttle);return;}
     float dt=float(now-previousTick)*.001f;previousTick=now;flameAge+=dt;lockout=Clamp(lockout-dt,0,2);
     bool shift=(p.gear!=previousGear&&p.gear>=2&&previousGear>=2);
     bool trigger=(shift&&((cfg.up&&p.gear>previousGear)||(cfg.down&&p.gear<previousGear))&&previousRPM>=cfg.rpm&&previousThrottle>=cfg.throttle)||(cfg.release&&p.gear>=2&&previousRPM>=cfg.rpm&&previousThrottle>=cfg.throttle&&p.throttle<.15f);
@@ -326,7 +345,8 @@ void ExhaustVFX::Render(int mode){
         const Matrix44 camera=gfxState::GetCameraMatrix();
         const Vec x=Scale(Unit({camera.m00,camera.m01,camera.m02}),radius);
         const Vec y=Scale(Unit({camera.m10,camera.m11,camera.m12}),radius*.8f);
-        for(const auto& pivot:pivots){
+        for(unsigned outlet=0;outlet<p.pivotCount;++outlet){
+                const auto& pivot=p.pivots[outlet];
             const Vec dir=Unit(Rotate(p.model,Scale(pivot.row[2],-1)));
             const Vec pos=Add(Transform(p.model,pivot.row[3]),Scale(dir,.025f));
             if(Quad(dev,projection,vp,Add(Add(pos,Scale(x,-1)),y),Add(Add(pos,x),y),Add(Add(pos,Scale(x,-1)),Scale(y,-1)),Add(Add(pos,x),Scale(y,-1)),Tint(cfg.intensity),80.0f/128.0f))++drawn;
@@ -341,7 +361,8 @@ void ExhaustVFX::Render(int mode){
             const Matrix44 camera=gfxState::GetCameraMatrix();
             const Vec x=Scale(Unit({camera.m00,camera.m01,camera.m02}),radius);
             const Vec y=Scale(Unit({camera.m10,camera.m11,camera.m12}),radius);
-            for(const auto& pivot:pivots){
+            for(unsigned outlet=0;outlet<p.pivotCount;++outlet){
+                const auto& pivot=p.pivots[outlet];
                 const Vec dir=Unit(Rotate(p.model,Scale(pivot.row[2],-1)));
                 const Vec pos=Add(Transform(p.model,pivot.row[3]),Scale(dir,.025f));
                 if(Quad(dev,projection,vp,Add(Add(pos,Scale(x,-1)),y),Add(Add(pos,x),y),Add(Add(pos,Scale(x,-1)),Scale(y,-1)),Add(Add(pos,x),Scale(y,-1)),Tint(cfg.flashIntensity)))++drawn;
