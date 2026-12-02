@@ -45,13 +45,16 @@ void BoostVignette::Reset() {
 }
 bool BoostVignette::Enabled() { return enabled; }
 void BoostVignette::Install() {
+    static unsigned seen=~0u; auto gen=PlusConfig::Generation(); if(seen==gen)return; seen=gen;
+    const bool wasEnabled=enabled;
     enabled=PlusConfig::GetBool("BoostVignette","EnableBoostVignette",false)&&!HookConfig::GetBool("General","SpeedrunMode",false)&&!HookConfig::GetBool("Graphics","MirrorMode",false);
-    if(!enabled) return;
+    if(!enabled) { if(wasEnabled) Reset(); return; }
     intensity=F("Intensity",.45f,0,1); attack=F("AttackTime",.75f,.03f,5); hold=F("HoldTime",0,0,10); release=F("ReleaseTime",2.25f,.03f,10);
     inner=F("InnerRadius",.55f,0,1.3f); softness=F("Falloff",.45f,.05f,1.4f);
-    Reset(); PlusDebug::Log(PlusDebug::Vignette,PlusDebug::Info,"Vignette enabled: intensity %.3f attack %.3f hold %.3f release %.3f",intensity,attack,hold,release);
+    if(!wasEnabled) Reset(); PlusDebug::Log(PlusDebug::Vignette,PlusDebug::Info,"Vignette enabled: intensity %.3f attack %.3f hold %.3f release %.3f",intensity,attack,hold,release);
 }
 void BoostVignette::Render(IDirect3DDevice9* dev) {
+    Install();
     if(!enabled||!dev) return;
     PlusDebug::Scope stage(PlusDebug::VignetteRender);
     uintptr_t car=0,nitro=0; unsigned short charges=0; bool n=false,s=false;

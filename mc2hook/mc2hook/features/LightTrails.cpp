@@ -60,7 +60,7 @@ class LightTrailsImpl {
     }
     static Mat MotionProjection(const Mat& current,const Matrix44& actual,bool& compensated) {
         compensated=false;
-        static const bool enabled=PlusConfig::GetBool("LightTrails","CompensateCameraShake",true);
+        const bool enabled=PlusConfig::GetBool("LightTrails","CompensateCameraShake",true);
         Matrix34 base34,shaken34;
         if(!enabled || !CameraShake::GetMatrices(base34,shaken34)) return current;
         const Mat base=CameraRows(base34), shaken=CameraRows(shaken34);
@@ -87,7 +87,7 @@ class LightTrailsImpl {
            SUCCEEDED(dev->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&bb)) && bb) {
             D3DSURFACE_DESC a={},b={};
             if(SUCCEEDED(rt->GetDesc(&a)) && SUCCEEDED(bb->GetDesc(&b))) {
-                static const bool strict=PlusConfig::GetBool("LightTrails","MainBackBufferOnly",false);
+                const bool strict=PlusConfig::GetBool("LightTrails","MainBackBufferOnly",false);
                 result=(rt==bb || (!strict && a.Width==b.Width && a.Height==b.Height)) &&
                        vp.Width==a.Width && vp.Height==a.Height && vp.X==0 && vp.Y==0;
             }
@@ -302,8 +302,9 @@ class LightTrailsImpl {
     static void __cdecl Draw(int mode,const Sprite* sprites,const Meta* meta,int count) {
         { PlusDebug::Scope scope(PlusDebug::TrailNative); reinterpret_cast<DrawFn>(0x5FB7E0)(mode,sprites,meta,count); }
         ExhaustVFX::Render(mode);
-        static const bool trailsEnabled=PlusConfig::GetBool("LightTrails","EnableLightTrails",false);
-        if(!trailsEnabled) return;
+        PlusConfig::Generation();
+        const bool trailsEnabled=PlusConfig::GetBool("LightTrails","EnableLightTrails",false);
+        if(!trailsEnabled) { State().valid=State().seen=false; return; }
         PlusDebug::Scope scope(PlusDebug::TrailRender);
         auto& b=State(); auto* game=mcGameState::Instance.get();
         if(!game || game->m_CurrentState!=GameState::Game || game->m_IsPaused || game->m_IsPausedLocally || datTimeManager::SpeedrunMode) { b.valid=b.seen=false; return; }

@@ -277,26 +277,11 @@ namespace {
         hr=dev->SetScissorRect(&scissor); if(FAILED(hr)) Error("Restore scissor",hr);
         Release(state);Release(rt);
     }
-    void __cdecl HudSetup() {
-        if(!busy&&!attempted) {
-            auto* dev=gfxState::lpD3DDevice.get();
-            if(dev&&EnsureDeviceHooks(dev)) { attempted=true; if(cfg.speedEnabled||cfg.boostEnabled) Render(dev); BoostVignette::Render(dev); }
-            else SetNativeSSTSuppressed(false);
-        }
-        reinterpret_cast<void(__cdecl*)()>(NativeHud)();
-    }
-}
-void MotionBlur::Install() {
-    if(installed) return;
+    void ReloadBlurSettings() {
+        static unsigned seen=~0u; auto gen=PlusConfig::Generation(); if(seen==gen)return; seen=gen;
+        const bool oldBoost=cfg.boostEnabled; const float oldDuration=cfg.kickDuration;
     cfg.speedEnabled=PlusConfig::GetBool("SpeedBlur","EnableSpeedBlur",false);
     cfg.boostEnabled=PlusConfig::GetBool("BoostBlur","EnableBoostBlur",false);
-    BoostVignette::Install();
-    if(!cfg.speedEnabled&&!cfg.boostEnabled&&!BoostVignette::Enabled()) return;
-    if(reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))!=0x400000) return;
-    unsigned char opcode=0; int32_t rel=0;
-    if(!Read(HudCall,opcode)||opcode!=0xE8||!Read(HudCall+1,rel)||HudCall+5+rel!=NativeHud) {
-        PlusDebug::Log(PlusDebug::Blur,PlusDebug::Error,"PreHUD signature mismatch; blur disabled (no Present fallback)"); return;
-    }
     cfg.minSpeed=F("SpeedBlur","MinSpeed",100,0,400);
     cfg.maxSpeed=F("SpeedBlur","MaxSpeed",250,cfg.minSpeed+1,600);
     cfg.intensity=F("SpeedBlur","Intensity",.060f,0,.20f);
@@ -307,13 +292,38 @@ void MotionBlur::Install() {
     cfg.fadeOut=F("BoostBlur","FadeOut",.40f,.01f,3);
     cfg.kickIntensity=F("BoostBlur","KickIntensity",.04f,0,.20f);
     cfg.kickDuration=F("BoostBlur","KickDuration",.30f,.01f,3);
-    ResetBoost();
     cfg.samples=int(F("BlurSettings","Samples",16,2,32));
     cfg.width=F("BlurSettings","MaskWidth",.16f,.08f,.40f);
     cfg.height=F("BlurSettings","MaskHeight",.20f,.06f,.34f);
     cfg.bottom=F("BlurSettings","MaskBottomBias",.52f,.35f,.92f);
     cfg.falloff=F("BlurSettings","MaskFalloff",.40f,.02f,1.5f);
     cfg.debug=int(F("BlurSettings","DebugMode",0,0,1));
+        if(oldBoost!=cfg.boostEnabled) ResetBoost();
+        else if(kickAge>=oldDuration) kickAge=cfg.kickDuration;
+        if(!cfg.speedEnabled&&!cfg.boostEnabled) ResetEnvelope();
+        if(!cfg.boostEnabled) SetNativeSSTSuppressed(false);
+    }
+    void __cdecl HudSetup() {
+        ReloadBlurSettings();
+        if(!busy&&!attempted) {
+            auto* dev=gfxState::lpD3DDevice.get();
+            if(dev&&EnsureDeviceHooks(dev)) { attempted=true; if(cfg.speedEnabled||cfg.boostEnabled) Render(dev); BoostVignette::Render(dev); }
+            else SetNativeSSTSuppressed(false);
+        }
+        reinterpret_cast<void(__cdecl*)()>(NativeHud)();
+    }
+}
+void MotionBlur::Install() {
+    if(installed) return;
+    ReloadBlurSettings();
+    ResetBoost();
+    BoostVignette::Install();
+    if(!cfg.speedEnabled&&!cfg.boostEnabled&&!BoostVignette::Enabled()) return;
+    if(reinterpret_cast<uintptr_t>(GetModuleHandleA(nullptr))!=0x400000) return;
+    unsigned char opcode=0; int32_t rel=0;
+    if(!Read(HudCall,opcode)||opcode!=0xE8||!Read(HudCall+1,rel)||HudCall+5+rel!=NativeHud) {
+        PlusDebug::Log(PlusDebug::Blur,PlusDebug::Error,"PreHUD signature mismatch; blur disabled (no Present fallback)"); return;
+    }
     InstallCallback("MotionBlur::HudSetup","Speed and boost blur before HUD",&HudSetup,{cb::call(HudCall)});
     installed=true;
     PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,"PreHUD hook installed at 0x%08X; speed %.1f-%.1f samples=%d",(unsigned)HudCall,cfg.minSpeed,cfg.maxSpeed,cfg.samples);

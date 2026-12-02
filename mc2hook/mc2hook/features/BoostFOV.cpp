@@ -40,6 +40,13 @@ namespace {
         previousNitroActive=previousSSTActive=false;
         age=current=start=0; running=false; lastTick=0;
     }
+    bool enabled=false;
+    void ReloadFovSettings() {
+        static unsigned seen=~0u; auto gen=PlusConfig::Generation(); if(seen==gen)return; seen=gen;
+        enabled=PlusConfig::GetBool("BoostFOV","EnableBoostFOV",false);
+    cfg.increase=F("FOVIncrease",8,0,20);
+    cfg.attack=F("AttackTime",.75f,.03f,5); cfg.hold=F("HoldTime",0.f,0.f,10.f); cfg.release=F("ReleaseTime",2.25f,.03f,10);
+    }
     float Update(uintptr_t trackedCar,float baseFov,float nativeFov) {
         uintptr_t car=0,nitro=0; unsigned short charges=0; bool n=false,s=false;
         if(!std::isfinite(baseFov)||baseFov<5||baseFov>150||!ReadBoost(car,nitro,charges,n,s)) { Reset(); return nativeFov; }
@@ -84,6 +91,8 @@ namespace {
 
 float BoostFOV::Compose(const void* trackedCar,float baseFov,float nativeFov) {
     if(!installed) return nativeFov;
+    ReloadFovSettings();
+    if(!enabled) { Reset(); return nativeFov; }
     PlusDebug::Scope scope(PlusDebug::FovProjection);
     return Update(reinterpret_cast<uintptr_t>(trackedCar),baseFov,nativeFov);
 }
@@ -91,8 +100,7 @@ float BoostFOV::Compose(const void* trackedCar,float baseFov,float nativeFov) {
 void BoostFOV::Install() {
     if(installed||!PlusConfig::GetBool("BoostFOV","EnableBoostFOV",false)) return;
     if(HookConfig::GetBool("General","SpeedrunMode",false)||HookConfig::GetBool("Graphics","MirrorMode",false)) return;
-    cfg.increase=F("FOVIncrease",8,0,20);
-    cfg.attack=F("AttackTime",.75f,.03f,5); cfg.hold=F("HoldTime",0.f,0.f,10.f); cfg.release=F("ReleaseTime",2.25f,.03f,10);
+    ReloadFovSettings();
     Reset();
     installed=true;
     PlusDebug::Log(PlusDebug::Fov,PlusDebug::Info,"Impulse FOV enabled: peak %.2f degrees, attack %.3fs, hold %.3fs, release %.3fs",cfg.increase,cfg.attack,cfg.hold,cfg.release);

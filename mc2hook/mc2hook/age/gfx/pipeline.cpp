@@ -162,7 +162,8 @@ LRESULT APIENTRY gfxPipeline::gfxWindowProc(HWND hWnd, UINT uMsg, WPARAM wParam,
 
     // Hide only the system cursor over the active game client area.
     // Do not change the thread-wide ShowCursor counter or mouse input.
-    static const bool hideWindowsCursor =
+    if(uMsg == WM_SETCURSOR) PlusConfig::Generation();
+    const bool hideWindowsCursor = uMsg == WM_SETCURSOR &&
         PlusConfig::GetBool("Interface", "HideWindowsCursor", true);
 
     if (hideWindowsCursor && uMsg == WM_SETCURSOR &&

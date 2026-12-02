@@ -123,6 +123,19 @@ namespace {
             c*v.Y + s*(axis.Z*v.X-axis.X*v.Z) + t*d*axis.Y,
             c*v.Z + s*(axis.X*v.Y-axis.Y*v.X) + t*d*axis.Z);
     }
+    void ReloadOrbitSettings() {
+        static unsigned seen=~0u; auto gen=PlusConfig::Generation(); if(seen==gen)return; seen=gen;
+        orbitEnabled = PlusConfig::GetBool("OrbitCamera", "EnableOrbitCamera", false);
+        orbitYawSpeed = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "HorizontalSpeed", 180.0f), 10.0f, 720.0f);
+        orbitPitchSpeed = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "VerticalSpeed", 90.0f), 0.0f, 360.0f);
+        orbitDeadZone = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "DeadZone", 0.18f), 0.0f, 0.95f);
+        orbitReturnSpeed = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "ReturnSpeed", 5.0f), 0.1f, 20.0f);
+        orbitInvertX = PlusConfig::GetBool("OrbitCamera", "InvertX", false);
+        orbitInvertY = PlusConfig::GetBool("OrbitCamera", "InvertY", false);
+        orbitRecenterDelay = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "RecenterDelay", 1.5f), 0.0f, 10.0f);
+        orbitMoveSpeed = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "MoveSpeedThreshold", 0.5f), 0.1f, 10.0f);
+        orbitMinElevation = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "MinElevation", -10.0f), -75.0f, 30.0f);
+    }
     void UpdateOrbit(const Matrix34& original) {
         orbitActive = false;
         static bool inputAttempted = false;
@@ -194,6 +207,7 @@ namespace {
     }
     void __cdecl CameraHook(const Matrix34& original) {
         PlusDebug::Scope debugScope(PlusDebug::OrbitUpdate);
+        ReloadOrbitSettings();
         UpdateOrbit(original);
         if (PlusDebug::Enabled(PlusDebug::Orbit, PlusDebug::Verbose)) {
             static ULONGLONG last=0; auto now=GetTickCount64();
@@ -231,16 +245,7 @@ namespace {
 void OrbitCamera::Install() {
     static bool installed = false;
     if (installed) return;
-        orbitEnabled = PlusConfig::GetBool("OrbitCamera", "EnableOrbitCamera", false);
-        orbitYawSpeed = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "HorizontalSpeed", 180.0f), 10.0f, 720.0f);
-        orbitPitchSpeed = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "VerticalSpeed", 90.0f), 0.0f, 360.0f);
-        orbitDeadZone = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "DeadZone", 0.18f), 0.0f, 0.95f);
-        orbitReturnSpeed = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "ReturnSpeed", 5.0f), 0.1f, 20.0f);
-        orbitInvertX = PlusConfig::GetBool("OrbitCamera", "InvertX", false);
-        orbitInvertY = PlusConfig::GetBool("OrbitCamera", "InvertY", false);
-        orbitRecenterDelay = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "RecenterDelay", 1.5f), 0.0f, 10.0f);
-        orbitMoveSpeed = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "MoveSpeedThreshold", 0.5f), 0.1f, 10.0f);
-        orbitMinElevation = OrbitClamp(PlusConfig::GetFloat("OrbitCamera", "MinElevation", -10.0f), -75.0f, 30.0f);
+    ReloadOrbitSettings();
     blocked = HookConfig::GetBool("Graphics", "MirrorMode", false) ||
         HookConfig::GetBool("General", "SpeedrunMode", false);
     CameraShake::Install();

@@ -149,8 +149,7 @@ struct PopAudio {
         warnedGain=false;return Clamp(native*cfg.soundVolume,0,1);
     }
     void Init(){
-        if(attempted)return; attempted=true;
-        if(!cfg.sound||cfg.soundVolume<=0)return;
+        if(attempted||!cfg.sound||cfg.soundVolume<=0)return; attempted=true;
         HWND window=GetForegroundWindow(); DWORD pid=0;
         if(window)GetWindowThreadProcessId(window,&pid);
         if(!window||pid!=GetCurrentProcessId())window=GetDesktopWindow();
@@ -240,9 +239,9 @@ bool Quad(IDirect3DDevice9* d,const Mat44& m,const D3DVIEWPORT9& vp,Vec a,Vec b,
 DWORD Tint(float alpha){return (DWORD(Clamp(alpha,0,1)*255+.5f)<<24)|0x00ffffff;}
 }
 
-void ExhaustVFX::Install(){
+static void ReloadExhaustSettings(){
+    static unsigned seen=~0u; auto gen=PlusConfig::Generation(); if(seen==gen)return; seen=gen;
     cfg.enabled=PlusConfig::GetBool("ExhaustVFX","EnableExhaustVFX",false)&&PlusConfig::GetBool("Backfire","EnableBackfire",true);
-    if(!cfg.enabled)return;
     cfg.up=PlusConfig::GetBool("Backfire","OnUpshift",true);cfg.down=PlusConfig::GetBool("Backfire","OnDownshift",false);cfg.release=PlusConfig::GetBool("Backfire","OnThrottleRelease",false);
     cfg.rpm=Setting("MinRPMRatio",.75f,0,1.5f);cfg.throttle=Setting("MinThrottle",.65f,0,1);cfg.duration=Setting("FlameDuration",.20f,.02f,1);cfg.size=Setting("FlameSize",.25f,.03f,2);cfg.intensity=Setting("FlameIntensity",1,0,1);cfg.cooldown=Setting("Cooldown",.18f,.05f,2);
     cfg.sound=PlusConfig::GetBool("Backfire","EnableSound",true);
@@ -251,6 +250,10 @@ void ExhaustVFX::Install(){
     cfg.flashDuration=Setting("FlashDuration",.10f,.02f,1);
     cfg.flashSize=Setting("FlashSize",.15f,.03f,2);
     cfg.flashIntensity=Setting("FlashIntensity",.80f,0,1);
+}
+void ExhaustVFX::Install(){
+    ReloadExhaustSettings();
+    if(!cfg.enabled)return;
     char path[MAX_PATH]={};DWORD len=GetModuleFileNameA(nullptr,path,MAX_PATH);if(!len||len>=MAX_PATH){cfg.enabled=false;return;}
     std::string root(path,len);auto slash=root.find_last_of("\\/");if(slash==std::string::npos){cfg.enabled=false;return;}root=root.substr(0,slash+1)+"mc2plus.dat";
     if(!ResourceManager::Open(root)){cfg.enabled=false;PlusDebug::Log(PlusDebug::Exhaust,PlusDebug::Error,"Cannot open mc2plus.dat (missing or invalid archive); disabled");return;}
@@ -260,7 +263,10 @@ void ExhaustVFX::Install(){
 }
 bool ExhaustVFX::Enabled(){return cfg.enabled;}
 void ExhaustVFX::Render(int mode){
-    if(!cfg.enabled||mode!=1)return;
+    if(mode!=1||!pivotsReady)return;
+    ReloadExhaustSettings();
+    if(!cfg.enabled){popAudio.Stop();ResetSample();frameReady=false;return;}
+    if(!cfg.sound)popAudio.Stop();
     PlusDebug::Scope scope(PlusDebug::ExhaustRender);
     popAudio.SyncVolume();
     Player p;if(!Sample(p)){popAudio.Stop();ResetSample();frameReady=false;return;}

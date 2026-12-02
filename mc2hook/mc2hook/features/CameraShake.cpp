@@ -295,10 +295,12 @@ namespace {
     }
 
  }
-void CameraShake::Install() {
-    static bool initialized = false;
-    if (initialized) return;
-    initialized = true;
+static void ReloadShakeSettings() {
+    static unsigned seen=~0u;
+    const unsigned generation=PlusConfig::Generation();
+    if(seen==generation)return;
+    const bool first=seen==~0u; seen=generation;
+    const float oldKickDuration=boostKickDuration;
         landingEnabled = PlusConfig::GetBool("LandingShake", "EnableLandingShake", false);
         landingDebug = PlusConfig::GetBool("LandingShake", "Debug", false);
 
@@ -314,7 +316,7 @@ void CameraShake::Install() {
         boostIntensity = std::isfinite(boostIntensity) ? OrbitClamp(boostIntensity, 0.0f, 3.0f) : 1.0f;
         boostKickIntensity = std::isfinite(boostKickIntensity) ? OrbitClamp(boostKickIntensity, 0.0f, 5.0f) : 2.5f;
         boostKickDuration = std::isfinite(boostKickDuration) ? OrbitClamp(boostKickDuration, 0.10f, 1.0f) : 0.30f;
-        boostKickAge = boostKickDuration;
+        if(first || boostKickAge >= oldKickDuration) boostKickAge = boostKickDuration;
         shakeEnabled = PlusConfig::GetBool("SpeedShake", "EnableSpeedShake", false);
         shakeMinSpeed = OrbitClamp(PlusConfig::GetFloat("SpeedShake", "MinSpeed", 100.0f), 0.0f, 999.0f);
         shakeMaxSpeed = OrbitClamp(PlusConfig::GetFloat("SpeedShake", "MaxSpeed", 250.0f), shakeMinSpeed + 1.0f, 1000.0f);
@@ -349,7 +351,8 @@ void CameraShake::Install() {
     hook_output("[CameraShake] Speed=%d Landing=%d Boost=%d Burnout=%d Collision=%d (shared camera pipeline)\n", int(shakeEnabled), int(landingEnabled), int(boostShakeEnabled), int(burnoutEnabled), int(collisionEnabled));
     if (collisionEnabled) hook_output("[CollisionShake] velocity-delta detector min=%.2f max=%.2f intensity=%.2f duration=%.2f cooldown=%.2f debug=%d\n", collisionMinImpact, collisionMaxImpact, collisionIntensity, collisionDuration, collisionCooldown, int(collisionDebug));
 }
-bool CameraShake::Enabled() { return shakeEnabled || landingEnabled || boostShakeEnabled || burnoutEnabled || collisionEnabled; }
+void CameraShake::Install() { ReloadShakeSettings(); }
+bool CameraShake::Enabled() { ReloadShakeSettings(); return shakeEnabled || landingEnabled || boostShakeEnabled || burnoutEnabled || collisionEnabled; }
 void CameraShake::Reset() { ResetShake(); }
 Matrix34 CameraShake::Apply(const Matrix34& base, uintptr_t sim, const Vector3& velocity, float dt, bool orbitActive) {
     PlusDebug::Scope scope(PlusDebug::ShakeUpdate);
