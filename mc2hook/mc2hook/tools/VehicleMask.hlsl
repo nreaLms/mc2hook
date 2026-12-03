@@ -1,0 +1,1 @@
+float4 main():COLOR0{return float4(1,1,1,1);}

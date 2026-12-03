@@ -1,0 +1,252 @@
+--- a/features/MotionBlur.cpp
++++ b/features/MotionBlur.cpp
+@@ -9,7 +9,7 @@
+ #include <age/data/timemgr.h>
+ #include <windows.h>
+ #include <d3d9.h>
+-#include <d3dcompiler.h>
++#include "ShaderManager.h"
+ #include <cmath>
+ #include <cstdint>
+ #include <cwchar>
+@@ -366,15 +366,7 @@
+         HRESULT hr=dev->CreateTexture(d.Width,d.Height,1,D3DUSAGE_RENDERTARGET,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&vehicleMaskTexture,nullptr);
+         if(SUCCEEDED(hr)) hr=vehicleMaskTexture->GetSurfaceLevel(0,&vehicleMaskSurface);
+         if(SUCCEEDED(hr)) {
+-            wchar_t path[MAX_PATH]={}; UINT n=GetSystemDirectoryW(path,MAX_PATH);
+-            HMODULE compiler=(n&&n<MAX_PATH&&!wcscat_s(path,L"\\d3dcompiler_47.dll"))?LoadLibraryW(path):nullptr;
+-            const char white[]="float4 main():COLOR0{return float4(1,1,1,1);}";
+-            using CompileFn=decltype(&D3DCompile);
+-            auto compile=compiler?reinterpret_cast<CompileFn>(GetProcAddress(compiler,"D3DCompile")):nullptr;
+-            ID3DBlob* code=nullptr; ID3DBlob* errors=nullptr;
+-            hr=compile?compile(white,sizeof(white)-1,"MC2PlusVehicleMask",nullptr,nullptr,"main","ps_3_0",0,0,&code,&errors):E_FAIL;
+-            if(SUCCEEDED(hr)&&code) hr=dev->CreatePixelShader(static_cast<const DWORD*>(code->GetBufferPointer()),&vehicleMaskShader);
+-            Release(code); Release(errors); if(compiler) FreeLibrary(compiler);
++            hr=ShaderManager::Create(dev, ShaderManager::Id::VehicleMask, &vehicleMaskShader);
+         }
+         if(FAILED(hr)||!vehicleMaskSurface||!vehicleMaskShader) { ReleaseVehicleMask(); maskFailed=true; Error("VehicleMask allocation",hr); return false; }
+         PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,"VehicleMask: mask allocated %ux%u",d.Width,d.Height);
+@@ -543,91 +535,6 @@
+     void ReleaseResources() { ReleaseSource(); Release(shader); resourceDevice=nullptr; shaderFailed=false; }
+     // Single fullscreen pass: depth-reprojected camera blur and radial boost,
+     // with an optional player-geometry mask.
+-    const char shaderText[]=R"HLSL(
+-        sampler2D scene : register(s0);
+-        sampler2D depth : register(s1);
+-        sampler2D vehicleMask : register(s2);
+-        float4 vehicleParams : register(c10); // mask valid, inverse width, inverse height, protect
+-        float4 depthParams : register(c2);
+-        row_major float4x4 reprojection : register(c3);
+-        float4 velocityParams : register(c7); // history valid, scale, viewport minZ, inverse range
+-        float4 cameraParams : register(c8); // exposure gain, max pixels, samples, protect vehicle
+-        float4 screenParams : register(c9); // width, height, radial boost, relative depth-edge threshold
+-        float4 blurParams : register(c1); // boost amount, reserved, samples, debug
+-        float4 main(float2 uv : TEXCOORD0) : COLOR0 {
+-            if(depthParams.x>0.5 && depthParams.x<2.5) {
+-                float d=tex2D(depth,uv).r;
+-                if(depthParams.x>1.5) {
+-                    if(velocityParams.x<0.5 || d>=0.999999 || d<0.0) return float4(0.5,0.5,0,1);
+-                    float2 ndc=float2(uv.x*2-1,1-uv.y*2);
+-                    float4 old=mul(float4(ndc,(d-velocityParams.z)*velocityParams.w,1),reprojection);
+-                    if(old.w<=0.00001) return float4(0.5,0.5,0,1);
+-                    float2 oldUV=old.xy/old.w*float2(0.5,-0.5)+0.5;
+-                    float2 vel=(uv-oldUV)*velocityParams.y;
+-                    return float4(saturate(0.5+vel),saturate(length(vel)),1);
+-                }
+-                float v=pow(saturate(1.0-d),depthParams.y);
+-                return float4(v,v,v,1.0);
+-            }
+-            float4 original=tex2D(scene,uv);
+-            float geometry=0.0;
+-            if(vehicleParams.x>0.5) geometry=tex2D(vehicleMask,uv).r;
+-            if(blurParams.w>0.5) return float4(geometry,geometry,geometry,1);
+-            float mask=1.0;
+-            if(vehicleParams.w>0.5) {
+-                // No approximate fallback: keep the original frame if protection is unavailable.
+-                if(vehicleParams.x<0.5) return original;
+-                mask=1.0-step(0.5,geometry);
+-            }
+-            if(depthParams.x>2.5) {
+-                float2 vel=0;
+-                float d=tex2D(depth,uv).r;
+-                if(velocityParams.x>0.5 && d>=0.0 && d<0.999999) {
+-                    float2 ndc=float2(uv.x*2-1,1-uv.y*2);
+-                    float4 old=mul(float4(ndc,(d-velocityParams.z)*velocityParams.w,1),reprojection);
+-                    if(old.w>0.00001) {
+-                        float2 oldUV=old.xy/old.w*float2(0.5,-0.5)+0.5;
+-                        vel=(uv-oldUV)*cameraParams.x;
+-                        vel*=min(1.0,cameraParams.y/max(length(vel*screenParams.xy),0.0001));
+-                    }
+-                }
+-                float cameraMask=lerp(1.0,mask,cameraParams.w);
+-                float2 direction=vel*cameraMask;
+-                // Preserve the existing radial boost as a separate displacement contribution.
+-                float2 boostDirection=(0.5-uv)*screenParams.z*mask;
+-                if(length(direction*screenParams.xy)+length(boostDirection*screenParams.xy)<0.05) return original;
+-                float3 acc=original.rgb;
+-                float total=1.0;
+-                [loop] for(int j=0;j<32;++j) {
+-                    if(j>=int(cameraParams.z)) break;
+-                    float t=(float(j)+0.5)/cameraParams.z;
+-                    float2 p=uv+direction*(t-0.5)+boostDirection*t;
+-                    // Reject samples across strong depth discontinuities (perspective depth proxy).
+-                    float sampleDepth=tex2Dlod(depth,float4(saturate(p),0,0)).r;
+-                    float a=max(1.0-d,0.000001);
+-                    float b=max(1.0-sampleDepth,0.000001);
+-                    float relative=abs(a-b)/max(a,b);
+-                    float weight=1.0-smoothstep(screenParams.w, min(1.0,screenParams.w*2.0),relative);
+-                    if(vehicleParams.x>0.5 && vehicleParams.w>0.5)
+-                        weight*=1.0-step(0.5,tex2Dlod(vehicleMask,float4(saturate(p),0,0)).r);
+-                    acc+=tex2Dlod(scene,float4(p,0,0)).rgb*weight;
+-                    total+=weight;
+-                }
+-                return float4(acc/total,original.a);
+-            }
+-            if(mask<=0.0 || blurParams.x<0.0005) return original;
+-            float3 sum=original.rgb;
+-            [loop] for(int i=0;i<32;++i) {
+-                if(i>=int(blurParams.z)) break;
+-                float t=(float(i)+0.5)/blurParams.z;
+-                float2 p=0.5+(uv-0.5)*(1.0-blurParams.x*t);
+-                float4 tap=tex2Dlod(scene,float4(p,0,0));
+-                if(vehicleParams.x>0.5 && vehicleParams.w>0.5 && tex2Dlod(vehicleMask,float4(saturate(p),0,0)).r>0.5) tap=original;
+-                sum+=tap.rgb;
+-            }
+-            return float4(lerp(original.rgb,sum/(blurParams.z+1.0),mask),original.a);
+-        }
+-    )HLSL";
+     bool EnsureShader(IDirect3DDevice9* dev) {
+         if(shader) return true;
+         if(shaderFailed) return false;
+@@ -636,18 +543,7 @@
+         if(FAILED(dev->GetDeviceCaps(&caps)) || caps.PixelShaderVersion<D3DPS_VERSION(3,0)) {
+             PlusDebug::Log(PlusDebug::Blur,PlusDebug::Error,"Pixel shader 3.0 unavailable; effect skipped"); return false;
+         }
+-        // Dynamically load the OS compiler; no additional linker library or bundled DLL.
+-        wchar_t path[MAX_PATH]={}; UINT n=GetSystemDirectoryW(path,MAX_PATH);
+-        if(!n || n>=MAX_PATH || wcscat_s(path,L"\\d3dcompiler_47.dll")) { Error("Resolve shader compiler path",E_FAIL); return false; }
+-        HMODULE compiler=LoadLibraryW(path);
+-        if(!compiler) { Error("Load d3dcompiler_47.dll",HRESULT_FROM_WIN32(GetLastError())); return false; }
+-        using CompileFn=decltype(&D3DCompile);
+-        auto compile=reinterpret_cast<CompileFn>(GetProcAddress(compiler,"D3DCompile"));
+-        ID3DBlob* code=nullptr; ID3DBlob* errors=nullptr;
+-        HRESULT hr=compile?compile(shaderText,sizeof(shaderText)-1,"MC2PlusMotionBlur",nullptr,nullptr,"main","ps_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors):E_FAIL;
+-        if(FAILED(hr) && errors) PlusDebug::Log(PlusDebug::Blur,PlusDebug::Error,"Shader compile: %s",static_cast<const char*>(errors->GetBufferPointer()));
+-        if(SUCCEEDED(hr)&&code) hr=dev->CreatePixelShader(static_cast<const DWORD*>(code->GetBufferPointer()),&shader);
+-        Release(errors); Release(code); FreeLibrary(compiler);
++        HRESULT hr=ShaderManager::Create(dev, ShaderManager::Id::MotionBlur, &shader);
+         if(FAILED(hr)||!shader) { Error("Create camera/boost shader",hr); return false; }
+         shaderFailed=false;
+         PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,"Camera / boost motion blur ps_3_0 shader ready");
+--- a/features/CarShadowFix.cpp
++++ b/features/CarShadowFix.cpp
+@@ -6,7 +6,7 @@
+ #include <cstdint>
+ #include <cstring>
+ #include <cmath>
+-#include <d3dcompiler.h>
++#include "ShaderManager.h"
+ 
+ namespace {
+     constexpr std::uintptr_t ShadowCall = 0x004CAF4E;
+@@ -119,75 +119,11 @@
+ }
+ 
+ namespace {
+-    const char shaderText[] = R"HLSL(
+-        sampler2D depthTex : register(s0);
+-        sampler2D maskTex : register(s1);
+-        row_major float4x4 invVP : register(c0);
+-        float4 center : register(c4);
+-        float4 axisX : register(c5);
+-        float4 axisY : register(c6);
+-        float4 axisZ : register(c7);
+-        float4 params : register(c8); // half width, half length, height range, opacity
+-        float4 depthRange : register(c9); // min Z, reciprocal range
+-        float4 texel : register(c10); // inverse viewport dimensions
+-        float4 reconstruct(float2 uv) {
+-            float d=tex2D(depthTex,uv).r;
+-            float4 hp=mul(float4(uv.x*2-1,1-uv.y*2,(d-depthRange.x)*depthRange.y,1),invVP);
+-            float valid=step(0.000001,hp.w)*(1-step(.999999,d))*step(0,d);
+-            return float4(hp.xyz/max(hp.w,0.000001),valid);
+-        }
+-        float neighborOK(float2 uv, float4 q, float3 delta) {
+-            return q.w*(1-step(.5,tex2D(maskTex,uv).r))*
+-                (1-step(.35,dot(delta,delta)))*
+-                step(0,uv.x)*step(uv.x,1)*step(0,uv.y)*step(uv.y,1);
+-        }
+-        float3 tangent(float3 neg, float3 pos, float okNeg, float okPos) {
+-            // Favor the continuous side at depth discontinuities; average when both agree.
+-            float ln=dot(neg,neg), lp=dot(pos,pos);
+-            float both=okNeg*okPos;
+-            float agree=step(max(ln,lp),min(ln,lp)*2.25+1e-8);
+-            float3 nearest=lerp(pos,neg,step(ln,lp));
+-            return (1-both)*(neg*okNeg+pos*okPos)+both*lerp(nearest,(neg+pos)*.5,agree);
+-        }
+-        float4 main(float2 uv : TEXCOORD0) : COLOR0 {
+-            float4 q=reconstruct(uv);
+-            float3 delta=q.xyz-center.xyz;
+-            float x=abs(dot(delta,axisX.xyz))/params.x;
+-            float z=abs(dot(delta,axisZ.xyz))/params.y;
+-            float y=abs(dot(delta,axisY.xyz));
+-            float r=sqrt(x*x*x*x+z*z*z*z);
+-            float vehicle=1-step(.5,tex2D(maskTex,uv).r);
+-            // Keep the center sample authoritative. Never borrow opacity across the vehicle.
+-            if(q.w*vehicle<.5 || r>=1 || y>=params.z || params.w<=0) return 0;
+-            float2 h=float2(texel.x*2,0), v=float2(0,texel.y*2);
+-            float4 l=reconstruct(uv-h), rr=reconstruct(uv+h);
+-            float4 t=reconstruct(uv-v), b=reconstruct(uv+v);
+-            float3 dl=q.xyz-l.xyz, dr=rr.xyz-q.xyz, dt=q.xyz-t.xyz, db=b.xyz-q.xyz;
+-            float ol=neighborOK(uv-h,l,dl), orr=neighborOK(uv+h,rr,dr);
+-            float ot=neighborOK(uv-v,t,dt), ob=neighborOK(uv+v,b,db);
+-            float3 dx=tangent(dl,dr,ol,orr), dy=tangent(dt,db,ot,ob);
+-            float3 n=cross(dx,dy);
+-            float nn=dot(n,n);
+-            float slope=abs(dot(n,axisY.xyz))*rsqrt(max(nn,1e-18));
+-            float facing=smoothstep(.35,.75,slope);
+-            float valid=step(.5,ol+orr)*step(.5,ot+ob)*step(1e-18,nn);
+-            float footprint=1-smoothstep(.42,1.0,r);
+-            float vertical=1-smoothstep(params.z*.55,params.z,y);
+-            return float4(0,0,0,params.w*footprint*vertical*facing*valid);
+-        }
+-    )HLSL";
+     bool EnsureShader(IDirect3DDevice9* dev) {
+         if(shaderDevice!=dev) { Release(shader); shaderDevice=dev; nextCompile=0; }
+         if(shader) return true;
+         auto now=GetTickCount64(); if(now<nextCompile) return false; nextCompile=now+5000;
+-        HMODULE compiler=LoadLibraryExW(L"d3dcompiler_47.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
+-        if(!compiler) return false;
+-        auto compile=reinterpret_cast<decltype(&D3DCompile)>(GetProcAddress(compiler,"D3DCompile"));
+-        ID3DBlob* code=nullptr; ID3DBlob* errors=nullptr;
+-        HRESULT hr=compile?compile(shaderText,sizeof(shaderText)-1,"MC2PlusCarShadow",nullptr,nullptr,"main","ps_3_0",D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors):E_FAIL;
+-        if(FAILED(hr)&&errors) PlusDebug::Log(PlusDebug::Core,PlusDebug::Error,"[CarShadowFix] shader: %s",static_cast<const char*>(errors->GetBufferPointer()));
+-        if(SUCCEEDED(hr)&&code) hr=dev->CreatePixelShader(static_cast<const DWORD*>(code->GetBufferPointer()),&shader);
+-        Release(code); Release(errors); FreeLibrary(compiler);
++        HRESULT hr=ShaderManager::Create(dev, ShaderManager::Id::CarShadow, &shader);
+         PlusDebug::Log(PlusDebug::Core,SUCCEEDED(hr)&&shader?PlusDebug::Info:PlusDebug::Warning,"[CarShadowFix] depth shader HR=0x%08X",unsigned(hr));
+         return SUCCEEDED(hr)&&shader;
+     }
+--- a/features/ContactShadows.cpp
++++ b/features/ContactShadows.cpp
+@@ -2,7 +2,7 @@
+ #include "PlusConfig.h"
+ #include "PlusDebug.h"
+ #include <windows.h>
+-#include "ContactShadowsBytecode.h"
++#include "ShaderManager.h"
+ #include <cmath>
+ #include <cstring>
+ namespace {
+@@ -53,9 +53,9 @@
+         auto now=GetTickCount64(); if(now<retry) return false; retry=now+5000;
+         const auto started=GetTickCount64();
+         ReleaseShaders();
+-        HRESULT hr=dev->CreatePixelShader(g_CSMain,&shader);
+-        if(SUCCEEDED(hr)) hr=dev->CreatePixelShader(g_CSBlur,&blurShader);
+-        if(SUCCEEDED(hr)) hr=dev->CreatePixelShader(g_CSCompose,&composeShader);
++        HRESULT hr=ShaderManager::Create(dev, ShaderManager::Id::ContactAO,&shader);
++        if(SUCCEEDED(hr)) hr=ShaderManager::Create(dev, ShaderManager::Id::ContactBlur,&blurShader);
++        if(SUCCEEDED(hr)) hr=ShaderManager::Create(dev, ShaderManager::Id::ContactCompose,&composeShader);
+         if(FAILED(hr)) ReleaseShaders();
+         PlusDebug::Log(PlusDebug::Core,SUCCEEDED(hr)?PlusDebug::Info:PlusDebug::Warning,"[ContactShadows] v0.5 precompiled shaders HR=0x%08X create_ms=%u",unsigned(hr),unsigned(GetTickCount64()-started));
+         return shader&&blurShader&&composeShader;

@@ -163,6 +163,8 @@
     <ClInclude Include="features\BoostVignette.h" />
     <ClInclude Include="features\CameraShake.h" />
     <ClInclude Include="features\CarShadowFix.h" />
+    <ClInclude Include="features\ContactShadows.h" />
+    <ClInclude Include="features\ContactShadowsBytecode.h" />
     <ClInclude Include="features\ControllerVibration.h" />
     <ClInclude Include="features\ExhaustVFX.h" />
     <ClInclude Include="features\LightTrails.h" />
@@ -170,6 +172,8 @@
     <ClInclude Include="features\OrbitCamera.h" />
     <ClInclude Include="features\PlusConfig.h" />
     <ClInclude Include="features\PlusDebug.h" />
+    <ClInclude Include="features\ShaderBytecode.h" />
+    <ClInclude Include="features\ShaderManager.h" />
     <ClInclude Include="mcai\input.h" />
     <ClInclude Include="mcai\opponent.h" />
     <ClInclude Include="mcai\manager.h" />
@@ -368,6 +372,7 @@
     <ClCompile Include="features\BoostVignette.cpp" />
     <ClCompile Include="features\CameraShake.cpp" />
     <ClCompile Include="features\CarShadowFix.cpp" />
+    <ClCompile Include="features\ContactShadows.cpp" />
     <ClCompile Include="features\ControllerVibration.cpp" />
     <ClCompile Include="features\ExhaustVFX.cpp" />
     <ClCompile Include="features\LightTrails.cpp" />
@@ -375,6 +380,7 @@
     <ClCompile Include="features\OrbitCamera.cpp" />
     <ClCompile Include="features\PlusConfig.cpp" />
     <ClCompile Include="features\PlusDebug.cpp" />
+    <ClCompile Include="features\ShaderManager.cpp" />
     <ClCompile Include="mcai\opponent.cpp" />
     <ClCompile Include="mcai\manager.cpp" />
     <ClCompile Include="age\camera\playercamera.cpp" />

@@ -155,6 +155,10 @@
     <ClCompile Include="features\PlusConfig.cpp" />
     <ClCompile Include="features\PlusDebug.cpp" />
     <ClCompile Include="features\AnimationFix.cpp" />
+    <ClCompile Include="features\CarShadowFix.cpp" />
+    <ClCompile Include="features\ControllerVibration.cpp" />
+    <ClCompile Include="features\ContactShadows.cpp" />
+    <ClCompile Include="features\ShaderManager.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="age\camera\playercamera.h" />
@@ -357,6 +361,12 @@
     <ClInclude Include="features\PlusConfig.h" />
     <ClInclude Include="features\PlusDebug.h" />
     <ClInclude Include="features\AnimationFix.h" />
+    <ClInclude Include="features\CarShadowFix.h" />
+    <ClInclude Include="features\ControllerVibration.h" />
+    <ClInclude Include="features\ContactShadows.h" />
+    <ClInclude Include="features\ShaderManager.h" />
+    <ClInclude Include="features\ContactShadowsBytecode.h" />
+    <ClInclude Include="features\ShaderBytecode.h" />
   </ItemGroup>
   <ItemGroup>
     <Library Include="discord-rpc\lib\discord_game_sdk.dll.lib" />
