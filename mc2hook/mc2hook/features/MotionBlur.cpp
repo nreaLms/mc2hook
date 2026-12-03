@@ -1,6 +1,7 @@
 #include "MotionBlur.h"
 #include "CarShadowFix.h"
 #include "ContactShadows.h"
+#include "TrafficShadows.h"
 #include "BoostVignette.h"
 #include "PlusConfig.h"
 #include "PlusDebug.h"
@@ -284,7 +285,7 @@ namespace {
         }
         return hr;
     }
-    bool WantGeometryMask() { return CarShadowFix::WantsDepth() || cfg.debug || (cfg.protectVehicle && (cfg.cameraEnabled || cfg.boostEnabled)); }
+    bool WantGeometryMask() { return TrafficShadows::WantsDepth() || CarShadowFix::WantsDepth() || cfg.debug || (cfg.protectVehicle && (cfg.cameraEnabled || cfg.boostEnabled)); }
     bool GetPlayerModel(uintptr_t& model) {
         uintptr_t state=0,manager=0,player=0,entity=0; int mode=0,count=0;
         unsigned char pause=0,localPause=0,network=0;
@@ -295,6 +296,7 @@ namespace {
     }
     // Candidate early composition point: after the player main geometry pass.
     // Use actual D3D view/projection, not the native scratch WVP at 0x858480.
+    void RenderTrafficShadows(IDirect3DDevice9* dev);
     void RenderEarlyShadow() {
         if(busy||!CarShadowFix::WantsDepth()||cfg.depthView||cfg.velocityDebug||cfg.debug||
            depthFailed||!depthCleared||!depthTexture||!depthSurface||!vehicleMaskTexture||maskFailed||
@@ -340,7 +342,7 @@ namespace {
         const bool early=playerCull&&pass==0x20;
         originalCarCull(self,pass);
         playerCull=old;
-        if(early) { RenderEarlyShadow(); RenderEarlyContactShadows(); }
+        if(early) { RenderEarlyShadow(); RenderEarlyContactShadows(); if(depthDevice) RenderTrafficShadows(depthDevice); }
     }
     void InstallVehicleCull() {
         // rmcCarModel's secondary vtable at model+0xC; slot 1 is a thiscall with one stack argument.
@@ -571,6 +573,7 @@ namespace {
         ReleaseDepth();
         CarShadowFix::Reset();
         ContactShadows::Reset();
+        TrafficShadows::Reset();
         BoostVignette::Reset();
         attempted=false; return originalReset(dev,p);
     }
@@ -782,17 +785,39 @@ namespace {
     cfg.kickDuration=F("BoostBlur","KickDuration",.30f,.01f,3);
     cfg.depthEdgeThreshold=F("CameraMotionBlur","DepthEdgeThreshold",.20f,.01f,.49f);
     cfg.debug=int(F("CameraMotionBlur","DebugMask",0,0,1));
-    cfg.depthDebug=ContactShadows::WantsDepth()||CarShadowFix::WantsDepth()||cfg.depthView||cfg.velocityDebug||cfg.cameraEnabled||(cfg.protectVehicle&&cfg.boostEnabled)||cfg.debug;
+    cfg.depthDebug=TrafficShadows::WantsDepth()||ContactShadows::WantsDepth()||CarShadowFix::WantsDepth()||cfg.depthView||cfg.velocityDebug||cfg.cameraEnabled||(cfg.protectVehicle&&cfg.boostEnabled)||cfg.debug;
         if(oldBoost!=cfg.boostEnabled) ResetBoost();
         else if(kickAge>=oldDuration) kickAge=cfg.kickDuration;
         if(!cfg.cameraEnabled&&!cfg.boostEnabled&&!cfg.depthDebug) ResetEnvelope();
         if(!cfg.boostEnabled) SetNativeSSTSuppressed(false);
     }
+    void RenderTrafficShadows(IDirect3DDevice9* dev) {
+        if(busy||!TrafficShadows::WantsDepth()||cfg.depthView||cfg.velocityDebug||cfg.debug||datTimeManager::SpeedrunMode||
+            depthFailed||!depthCleared||!depthTexture||!depthSurface||!vehicleMaskTexture||maskFailed||depthDevice!=dev||maskDevice!=dev||
+            maskFrame!=frameSerial||maskEpoch!=capturedClears||!maskDraws||!IsCaptureTarget(dev)) { TrafficShadows::Report(frameSerial,capturedClears,"depth/mask unavailable or debug active"); return; }
+        IDirect3DSurface9* rt=nullptr;
+        bool same=SUCCEEDED(dev->GetRenderTarget(0,&rt))&&rt&&rt==maskSceneTarget;
+        Release(rt); if(!same) { TrafficShadows::Report(frameSerial,capturedClears,"target mismatch"); return; }
+        D3DMATRIX view={},projection={},vpNative={}; MVMatrix v={},p={},inv={};
+        if(!TrafficShadows::GetViewProjection(frameSerial,capturedClears,view,projection)) { TrafficShadows::Report(frameSerial,capturedClears,"no traffic in current capture epoch"); return; }
+        // Only compose against the same camera as the captured traffic geometry.
+        D3DMATRIX currentView={},currentProjection={};
+        if(FAILED(dev->GetTransform(D3DTS_VIEW,&currentView))||FAILED(dev->GetTransform(D3DTS_PROJECTION,&currentProjection))||
+           memcmp(&view,&currentView,sizeof(view))||memcmp(&projection,&currentProjection,sizeof(projection))) {
+            TrafficShadows::Report(frameSerial,capturedClears,"early camera mismatch"); return;
+        }
+        memcpy(&v,&view,sizeof(v)); memcpy(&p,&projection,sizeof(p));
+        auto vp=MultiplyMV(v,p); if(!FiniteMV(vp)||!InvertMV(vp,inv)) return;
+        memcpy(&vpNative,&vp,sizeof(vpNative));
+        busy=true;
+        TrafficShadows::Render(dev,depthTexture,depthSurface,vehicleMaskTexture,frameSerial,capturedClears,&inv.m[0][0],vpNative);
+        busy=false;
+    }
     void __cdecl HudSetup() {
         ReloadBlurSettings();
         if(!busy&&!attempted) {
             auto* dev=gfxState::lpD3DDevice.get();
-            if(dev&&EnsureDeviceHooks(dev)) { attempted=true; if(cfg.boostEnabled||CarShadowFix::WantsDepth()||cfg.depthView||cfg.velocityDebug||cfg.cameraEnabled||cfg.debug) Render(dev); if(!cfg.depthView&&!cfg.velocityDebug) BoostVignette::Render(dev); }
+            if(dev&&EnsureDeviceHooks(dev)) { attempted=true; TrafficShadows::Report(frameSerial,capturedClears,"early pass incomplete; no late composition"); if(cfg.boostEnabled||CarShadowFix::WantsDepth()||cfg.depthView||cfg.velocityDebug||cfg.cameraEnabled||cfg.debug) Render(dev); if(!cfg.depthView&&!cfg.velocityDebug) BoostVignette::Render(dev); }
             else SetNativeSSTSuppressed(false);
         }
         reinterpret_cast<void(__cdecl*)()>(NativeHud)();
@@ -810,6 +835,8 @@ void MotionBlur::Install() {
     }
     InstallCallback("MotionBlur::HudSetup","Camera and boost blur before HUD",&HudSetup,{cb::call(HudCall)});
     InstallVehicleCull();
+    TrafficShadows::Install();
+    cfg.depthDebug=cfg.depthDebug||TrafficShadows::WantsDepth();
     installed=true;
     PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,"CameraMotionBlur v1.0 PreHUD hook installed at 0x%08X; camera=%d samples=%d",(unsigned)HudCall,cfg.cameraEnabled,cfg.cameraSamples);
 }
@@ -829,4 +856,16 @@ bool ShadowDepthBridge::Capture(IDirect3DDevice9* dev) {
         size[0]=size[2]=0.f;
     }
     return CarShadowFix::Capture(dev,frameSerial,capturedClears,size[0],size[2]);
+}
+
+void TrafficShadowBridge::Capture(IDirect3DDevice9* dev) {
+    if(busy||maskThread!=GetCurrentThreadId()||cfg.depthView||cfg.velocityDebug||cfg.debug||depthFailed||!depthCleared||
+       dev!=depthDevice||!depthSurface||!IsCaptureTarget(dev)||datTimeManager::SpeedrunMode) return;
+    IDirect3DSurface9* ds=nullptr;
+    bool ok=SUCCEEDED(dev->GetDepthStencilSurface(&ds))&&ds==depthSurface;
+    Release(ds); if(!ok) return;
+    D3DMATRIX world={},view={},projection={};
+    // Native SetWorld at 005EDB20 copies the traffic model transform to 008584C0.
+    if(!Read(0x8584C0,world)||FAILED(dev->GetTransform(D3DTS_VIEW,&view))||FAILED(dev->GetTransform(D3DTS_PROJECTION,&projection))) return;
+    TrafficShadows::Capture(world,view,projection,frameSerial,capturedClears);
 }

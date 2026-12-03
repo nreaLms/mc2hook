@@ -11,6 +11,7 @@ HRESULT Create(IDirect3DDevice9* device, Id id, IDirect3DPixelShader9** out) {
         case Id::VehicleMask: code=g_VehicleMask; name="VehicleMask"; break;
         case Id::MotionBlur: code=g_MotionBlur; name="MotionBlur"; break;
         case Id::CarShadow: code=g_CarShadow; name="CarShadowFix"; break;
+        case Id::TrafficShadow: code=g_TrafficShadow; name="TrafficShadow"; break;
         case Id::ContactAO: code=g_CSMain; name="ContactAO"; break;
         case Id::ContactBlur: code=g_CSBlur; name="ContactBlur"; break;
         case Id::ContactCompose: code=g_CSCompose; name="ContactCompose"; break;

@@ -159,6 +159,7 @@
     <ClCompile Include="features\ControllerVibration.cpp" />
     <ClCompile Include="features\ContactShadows.cpp" />
     <ClCompile Include="features\ShaderManager.cpp" />
+    <ClCompile Include="features\TrafficShadows.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="age\camera\playercamera.h" />
@@ -367,6 +368,7 @@
     <ClInclude Include="features\ShaderManager.h" />
     <ClInclude Include="features\ContactShadowsBytecode.h" />
     <ClInclude Include="features\ShaderBytecode.h" />
+    <ClInclude Include="features\TrafficShadows.h" />
   </ItemGroup>
   <ItemGroup>
     <Library Include="discord-rpc\lib\discord_game_sdk.dll.lib" />

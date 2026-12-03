@@ -21,6 +21,7 @@ try {
         @{File='VehicleMask.hlsl'; Entry='main'; Name='g_VehicleMask'; Opt='/O1'},
         @{File='MotionBlur.hlsl'; Entry='main'; Name='g_MotionBlur'; Opt='/O3'},
         @{File='CarShadowFix.hlsl'; Entry='main'; Name='g_CarShadow'; Opt='/O3'},
+        @{File='TrafficShadows.hlsl'; Entry='main'; Name='g_TrafficShadow'; Opt='/O3'},
         @{File='ContactShadows.hlsl'; Entry='main'; Name='g_CSMain'; Opt='/O3'},
         @{File='ContactShadows.hlsl'; Entry='blurMain'; Name='g_CSBlur'; Opt='/O3'},
         @{File='ContactShadows.hlsl'; Entry='composeMain'; Name='g_CSCompose'; Opt='/O3'}
