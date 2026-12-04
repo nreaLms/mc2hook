@@ -70,7 +70,26 @@ namespace {
     DrawFn originalDraw=nullptr;
     DrawIndexedFn originalDrawIndexed=nullptr;
     thread_local bool playerCull=false;
-    bool maskFailed=false;
+    thread_local unsigned playerCullPass=0;
+    bool maskFailed=false, maskAllocationFailed=false;
+    struct PlayerIdentity {
+        uintptr_t entity=0,model=0,sim=0;
+    };
+    PlayerIdentity maskPlayer={};
+    unsigned maskPlayerFrame=~0u;
+    bool maskPlayerObserved=false;
+    unsigned maskMisses=0, maskWatchFrame=~0u;
+    bool maskRecoveryActive=false, maskRecoveryPending=false, maskRecoveryReported=false;
+    bool maskWasMissing=false;
+    ULONGLONG nextMaskRetry=0;
+    unsigned maskReadOnlyDraws=0, maskStrictDraws=0, maskStencilDraws=0, maskRejectBits=0;
+    bool maskStencilReported=false;
+    unsigned maskRejectCounts[6]={};
+    struct RejectState {
+        unsigned pass=0,bits=0;
+        DWORD z=0,write=0,blend=0,alpha=0,stencil=0,color=0,src=0,dst=0,op=0,zfunc=0;
+    } maskRejectedState;
+    bool maskHaveRejectedState=false;
     DWORD maskThread=0;
     IDirect3DDevice9* maskDevice=nullptr;
     IDirect3DTexture9* vehicleMaskTexture=nullptr;
@@ -138,7 +157,8 @@ namespace {
     }
     void ReleaseVehicleMask() {
         Release(vehicleMaskSurface); Release(vehicleMaskTexture); Release(maskSceneTarget); Release(vehicleMaskShader);
-        maskDevice=nullptr; maskWidth=maskHeight=0; maskFrame=maskEpoch=~0u; maskDraws=0; maskPasses=0; maskFailed=false;
+        maskDevice=nullptr; maskWidth=maskHeight=0; maskFrame=maskEpoch=~0u; maskDraws=0; maskPasses=0; maskFailed=false; maskAllocationFailed=false;
+        maskReadOnlyDraws=maskStrictDraws=maskStencilDraws=0; maskStencilReported=false;
     }
     void ReleaseDepth() {
         ReleaseVehicleMask();
@@ -286,13 +306,93 @@ namespace {
         return hr;
     }
     bool WantGeometryMask() { return TrafficShadows::WantsDepth() || CarShadowFix::WantsDepth() || cfg.debug || (cfg.protectVehicle && (cfg.cameraEnabled || cfg.boostEnabled)); }
-    bool GetPlayerModel(uintptr_t& model) {
-        uintptr_t state=0,manager=0,player=0,entity=0; int mode=0,count=0;
+    bool GetPlayerIdentity(PlayerIdentity& id) {
+        id=PlayerIdentity{};
+        uintptr_t state=0,manager=0,player=0,entity=0,model=0; int mode=0,count=0;
         unsigned char pause=0,localPause=0,network=0;
-        return Read(0x6C3421,network)&&!network&&Read(0x6C3890,state)&&state&&
+        if(!(Read(0x6C3421,network)&&!network&&Read(0x6C3890,state)&&state&&
             Read(state+4,mode)&&mode==2&&Read(state+8,localPause)&&!localPause&&Read(state+9,pause)&&!pause&&
             Read(0x69585C,manager)&&manager&&Read(manager+0x28,count)&&count>=1&&count<=8&&
-            Read(manager+8,player)&&player&&Read(player+0x10,entity)&&entity&&Read(entity+0x4C,model)&&model;
+            Read(manager+8,player)&&player&&Read(player+0x10,entity)&&entity&&Read(entity+0x4C,model)&&model)) return false;
+        id.entity=entity; id.model=model;
+        // Simulation pointer is supplementary; a failed read must not reject an otherwise valid model.
+        uintptr_t sim=0; if(Read(entity+0x48,sim)) id.sim=sim;
+        return true;
+    }
+    bool GetPlayerModel(uintptr_t& model) {
+        PlayerIdentity id={}; const bool ok=GetPlayerIdentity(id); model=id.model; return ok;
+    }
+    bool SamePlayer(const PlayerIdentity& a,const PlayerIdentity& b) {
+        return a.entity==b.entity && a.model==b.model && a.sim==b.sim;
+    }
+    void InvalidateMaskCapture() {
+        Release(maskSceneTarget); maskFrame=maskEpoch=~0u; maskDraws=maskPasses=0;
+        maskStrictDraws=maskReadOnlyDraws=maskStencilDraws=0; maskStencilReported=false; historyValid=false; historyCar=0;
+    }
+    // Run before native player rendering (or before PreHUD if no cull arrived).
+    // No hooks are reinstalled, and the live depth surface is never cleared here.
+    void RefreshMaskPlayer() {
+        if(maskThread!=GetCurrentThreadId()||maskPlayerFrame==frameSerial) return;
+        maskPlayerFrame=frameSerial;
+        PlayerIdentity next={}; GetPlayerIdentity(next);
+        const bool changed=!maskPlayerObserved||!SamePlayer(maskPlayer,next);
+        if(changed) {
+            if(maskPlayerObserved && (maskPlayer.model||next.model)) {
+                PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,
+                    "VehicleMask: player transition old=%08X/%08X/%08X new=%08X/%08X/%08X frame=%u",
+                    (unsigned)maskPlayer.entity,(unsigned)maskPlayer.model,(unsigned)maskPlayer.sim,
+                    (unsigned)next.entity,(unsigned)next.model,(unsigned)next.sim,frameSerial);
+                InvalidateMaskCapture(); CarShadowFix::Reset();
+            }
+            maskMisses=0; maskWatchFrame=~0u; maskRecoveryActive=maskRecoveryPending=maskRecoveryReported=false;
+            maskWasMissing=false;
+            maskPlayer=next; maskPlayerObserved=true;
+        }
+        if(maskPlayer.model) {
+            if(maskRecoveryPending) {
+                maskRecoveryPending=false;
+                InvalidateMaskCapture(); CarShadowFix::Reset();
+                PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,"VehicleMask: capture state invalidated; recovery armed frame=%u",frameSerial);
+            }
+            // Retry allocation failures at most once per 2 seconds, never a replay/state-restore failure.
+            const auto now=GetTickCount64();
+            if(maskAllocationFailed&&(changed||maskRecoveryActive)&&now>=nextMaskRetry) {
+                nextMaskRetry=now+2000; ReleaseVehicleMask(); historyValid=false;
+                PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,"VehicleMask: retrying mask allocation frame=%u",frameSerial);
+            }
+        }
+    }
+    void ObserveMask(bool valid) {
+        if(maskWatchFrame==frameSerial) return;
+        if(maskWatchFrame!=~0u&&frameSerial-maskWatchFrame!=1u) maskMisses=0;
+        maskWatchFrame=frameSerial;
+        if(!maskPlayer.model||!WantGeometryMask()) { maskMisses=0; return; }
+        if(valid) {
+            if(maskWasMissing) PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,
+                "VehicleMask: geometry capture recovered frame=%u strict=%u readOnly=%u",frameSerial,maskStrictDraws,maskReadOnlyDraws);
+            maskWasMissing=false; maskMisses=0;
+            return;
+        }
+        if(maskMisses<100000u) ++maskMisses;
+        if(maskMisses>=8) maskWasMissing=true;
+        if(maskMisses>=8&&!maskRecoveryActive) {
+            maskRecoveryActive=true; maskRecoveryPending=true;
+            PlusDebug::Log(PlusDebug::Blur,PlusDebug::Warning,
+                "VehicleMask: recovery requested after %u missing frames, reject=0x%X failed=%d allocation=%d",
+                maskMisses,maskRejectBits,int(maskFailed),int(maskAllocationFailed));
+        }
+    }
+    // Read-only opaque body pass can reuse a depth prepass, but only if native
+    // ZFUNC already requires equality. Never loosen stencil, blend or alpha checks.
+    bool AllowReadOnlyRecovery(unsigned rejected,unsigned pass,DWORD z,DWORD alpha,DWORD color,DWORD zfunc) {
+        return rejected==4u && pass==0x20u && z==D3DZB_TRUE && !alpha && (color&7u)==7u && zfunc==D3DCMP_EQUAL;
+    }
+    // A native player body draw in the failing log passes every original filter
+    // except stencil (0x10). Its original depth write has already completed.
+    // The mask replay uses EQUAL and cannot write depth or stencil.
+    bool AllowStencilBody(unsigned rejected,unsigned pass,DWORD z,DWORD color,DWORD zfunc) {
+        return rejected==16u && pass==0x20u && z==D3DZB_TRUE && (color&7u)==7u &&
+            (zfunc==D3DCMP_LESSEQUAL||zfunc==D3DCMP_EQUAL||zfunc==D3DCMP_LESS);
     }
     // Candidate early composition point: after the player main geometry pass.
     // Use actual D3D view/projection, not the native scratch WVP at 0x858480.
@@ -333,15 +433,15 @@ namespace {
     }
     void __fastcall PlayerCarCull(void* self,void*,int pass) {
         if(maskThread!=GetCurrentThreadId() || (!WantGeometryMask()&&!ContactShadows::WantsDepth())) { originalCarCull(self,pass); return; }
-        static unsigned cachedFrame=~0u;
-        static uintptr_t cachedModel=0;
-        if(cachedFrame!=frameSerial) { cachedFrame=frameSerial; cachedModel=0; GetPlayerModel(cachedModel); }
+        if(!playerCull&&!busy) RefreshMaskPlayer();
         const bool old=playerCull;
-        playerCull=cachedModel&&reinterpret_cast<uintptr_t>(self)==cachedModel+0xC;
+        const unsigned oldPass=playerCullPass;
+        playerCull=maskPlayer.model&&reinterpret_cast<uintptr_t>(self)==maskPlayer.model+0xC;
+        playerCullPass=playerCull?static_cast<unsigned>(pass):0u;
         if(playerCull) { ++playerCullCalls; maskPasses|=static_cast<unsigned>(pass); }
         const bool early=playerCull&&pass==0x20;
         originalCarCull(self,pass);
-        playerCull=old;
+        playerCull=old; playerCullPass=oldPass;
         if(early) { RenderEarlyShadow(); RenderEarlyContactShadows(); if(depthDevice) RenderTrafficShadows(depthDevice); }
     }
     void InstallVehicleCull() {
@@ -370,7 +470,7 @@ namespace {
         if(SUCCEEDED(hr)) {
             hr=ShaderManager::Create(dev, ShaderManager::Id::VehicleMask, &vehicleMaskShader);
         }
-        if(FAILED(hr)||!vehicleMaskSurface||!vehicleMaskShader) { ReleaseVehicleMask(); maskFailed=true; Error("VehicleMask allocation",hr); return false; }
+        if(FAILED(hr)||!vehicleMaskSurface||!vehicleMaskShader) { ReleaseVehicleMask(); maskFailed=true; maskAllocationFailed=true; Error("VehicleMask allocation",hr); return false; }
         PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,"VehicleMask: mask allocated %ux%u",d.Width,d.Height);
         return true;
     }
@@ -399,7 +499,28 @@ namespace {
         if(!opaqueBlend) rejected|=8;
         if(stencil) rejected|=16;
         if(!(color&7)) rejected|=32;
-        if(rejected) { ++maskSkipState; return; }
+        bool readOnlyRecovery=false, stencilBody=false;
+        if(rejected) {
+            DWORD zfunc=0;
+            const HRESULT rf=dev->GetRenderState(D3DRS_ZFUNC,&zfunc);
+            readOnlyRecovery=maskRecoveryActive&&SUCCEEDED(rf)&&
+                AllowReadOnlyRecovery(rejected,playerCullPass,z,alphaTest,color,zfunc);
+            stencilBody=SUCCEEDED(rf)&&
+                AllowStencilBody(rejected,playerCullPass,z,color,zfunc);
+            if(!readOnlyRecovery&&!stencilBody) {
+                ++maskSkipState; maskRejectBits|=rejected;
+                for(unsigned i=0;i<6;++i) if(rejected&(1u<<i)) ++maskRejectCounts[i];
+                // Prefer a rejected draw from the actual body pass over other passes.
+                if(!maskHaveRejectedState||(playerCullPass==0x20u&&maskRejectedState.pass!=0x20u)) {
+                    maskHaveRejectedState=true;
+                    maskRejectedState.pass=playerCullPass; maskRejectedState.bits=rejected;
+                    maskRejectedState.z=z; maskRejectedState.write=write; maskRejectedState.blend=blend;
+                    maskRejectedState.alpha=alphaTest; maskRejectedState.stencil=stencil; maskRejectedState.color=color;
+                    maskRejectedState.src=src; maskRejectedState.dst=dst; maskRejectedState.op=op; maskRejectedState.zfunc=zfunc;
+                }
+                return;
+            }
+        }
         IDirect3DSurface9* rt=nullptr; IDirect3DSurface9* ds=nullptr;
         D3DSURFACE_DESC desc={}; D3DVIEWPORT9 vp={}; RECT scissor={}; D3DCAPS9 caps={};
         bool ok=SUCCEEDED(dev->GetRenderTarget(0,&rt))&&rt&&SUCCEEDED(rt->GetDesc(&desc))&&
@@ -435,6 +556,9 @@ namespace {
         VM_SET(SetPixelShader(vehicleMaskShader));
         VM_SET(SetRenderState(D3DRS_ALPHATESTENABLE,FALSE));
         VM_SET(SetRenderState(D3DRS_ALPHABLENDENABLE,FALSE));
+        // Disable stencil only on our private mask target. The original state
+        // block restores all stencil states before returning to native rendering.
+        if(stencilBody) { VM_SET(SetRenderState(D3DRS_STENCILENABLE,FALSE)); }
         VM_SET(SetRenderState(D3DRS_ZWRITEENABLE,FALSE));
         VM_SET(SetRenderState(D3DRS_ZFUNC,D3DCMP_EQUAL));
         VM_SET(SetRenderState(D3DRS_COLORWRITEENABLE,15));
@@ -450,10 +574,23 @@ namespace {
         HRESULT restore=state->Apply();
         HRESULT vpRestore=dev->SetViewport(&vp), scissorRestore=dev->SetScissorRect(&scissor);
         if(SUCCEEDED(hr)&&SUCCEEDED(rtRestore)&&SUCCEEDED(dsRestore)&&SUCCEEDED(restore)&&SUCCEEDED(vpRestore)&&SUCCEEDED(scissorRestore)) {
-            if(fresh) { Release(maskSceneTarget); rt->AddRef(); maskSceneTarget=rt; maskFrame=frameSerial; maskEpoch=capturedClears; maskDraws=0; }
+            if(fresh) { Release(maskSceneTarget); rt->AddRef(); maskSceneTarget=rt; maskFrame=frameSerial; maskEpoch=capturedClears; maskDraws=0; maskStrictDraws=maskReadOnlyDraws=maskStencilDraws=0; }
             ++maskDraws;
+            if(readOnlyRecovery) {
+                ++maskReadOnlyDraws;
+                if(!maskRecoveryReported) {
+                    maskRecoveryReported=true;
+                    PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,"VehicleMask: read-only opaque body recovery accepted frame=%u",frameSerial);
+                }
+            } else if(stencilBody) {
+                ++maskStencilDraws;
+                if(!maskStencilReported) {
+                    maskStencilReported=true;
+                    PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,"VehicleMask: stencil body replay accepted frame=%u pass=0x%X; state restored",frameSerial,playerCullPass);
+                }
+            } else ++maskStrictDraws;
         } else {
-            ++maskReplayFailures; maskDraws=0; maskFailed=true;
+            ++maskReplayFailures; maskDraws=0; maskFailed=true; maskAllocationFailed=false;
             Error("VehicleMask replay/restore",FAILED(hr)?hr:FAILED(rtRestore)?rtRestore:FAILED(dsRestore)?dsRestore:FAILED(restore)?restore:FAILED(vpRestore)?vpRestore:scissorRestore);
         }
         Release(state); Release(ds); Release(rt);
@@ -561,7 +698,10 @@ namespace {
         return true;
     }
     HRESULT WINAPI Present(IDirect3DDevice9* dev,const RECT* a,const RECT* b,HWND wnd,const RGNDATA* dirty) {
-        ++frameSerial; depthCleared=false; attempted=false; maskDraws=0; maskPasses=0; return originalPresent(dev,a,b,wnd,dirty);
+        ++frameSerial; depthCleared=false; attempted=false; maskDraws=0; maskPasses=0;
+        maskStrictDraws=maskReadOnlyDraws=maskStencilDraws=maskRejectBits=0; maskHaveRejectedState=false;
+        for(unsigned& count:maskRejectCounts) count=0;
+        return originalPresent(dev,a,b,wnd,dirty);
     }
     HRESULT WINAPI Reset(IDirect3DDevice9* dev,D3DPRESENT_PARAMETERS* p) {
         if(dev==resourceDevice) { ReleaseResources(); ResetEnvelope(); }
@@ -571,6 +711,9 @@ namespace {
             Release(current);
         }
         ReleaseDepth();
+        maskPlayerFrame=maskWatchFrame=~0u; maskPlayerObserved=false; maskPlayer=PlayerIdentity{};
+        maskMisses=0; maskRecoveryActive=maskRecoveryPending=maskRecoveryReported=maskWasMissing=false;
+        nextMaskRetry=0;
         CarShadowFix::Reset();
         ContactShadows::Reset();
         TrafficShadows::Reset();
@@ -613,6 +756,7 @@ namespace {
     struct BusyGuard { BusyGuard(){busy=true;} ~BusyGuard(){busy=false;} };
     void Render(IDirect3DDevice9* dev) {
         PlusDebug::Scope stage(PlusDebug::BlurRender);
+        RefreshMaskPlayer();
         BusyGuard guard;
         struct SSTGuard { bool drawn=false; ~SSTGuard(){ if(!drawn) SetNativeSSTSuppressed(false); } } sstGuard;
         float speed=0; uintptr_t car=0;
@@ -693,13 +837,24 @@ namespace {
         }
         const bool geometryValid=WantGeometryMask()&&!maskFailed&&vehicleMaskTexture&&maskDevice==dev&&
             maskFrame==frameSerial&&maskEpoch==capturedClears&&maskSceneTarget==rt&&maskDraws>0;
+        ObserveMask(geometryValid);
         if(WantGeometryMask()&&(!lastMaskLog||now-lastMaskLog>=1500)) {
             lastMaskLog=now;
-            PlusDebug::Log(PlusDebug::Blur,PlusDebug::Verbose,"VehicleMask: geometry=%d draws=%u passes=0x%X culls=%u seen=%u replays=%u failures=%u skipDepth=%u skipState=%u skipTarget=%u skipAlloc=%u frame=%u epoch=%u",geometryValid,maskDraws,maskPasses,playerCullCalls,maskSeen,maskReplayCalls,maskReplayFailures,maskSkipDepth,maskSkipState,maskSkipTarget,maskSkipAlloc,frameSerial,capturedClears);
+            PlusDebug::Log(PlusDebug::Blur,PlusDebug::Verbose,"VehicleMask: geometry=%d draws=%u stencilBody=%u passes=0x%X culls=%u seen=%u replays=%u failures=%u skipDepth=%u skipState=%u skipTarget=%u skipAlloc=%u frame=%u epoch=%u",geometryValid,maskDraws,maskStencilDraws,maskPasses,playerCullCalls,maskSeen,maskReplayCalls,maskReplayFailures,maskSkipDepth,maskSkipState,maskSkipTarget,maskSkipAlloc,frameSerial,capturedClears);
         }
         if(WantGeometryMask()&&!geometryValid&&frameSerial>1&&(!lastMaskWarning||now-lastMaskWarning>=5000)) {
             lastMaskWarning=now;
             PlusDebug::Log(PlusDebug::Blur,PlusDebug::Warning,"VehicleMask unavailable: protected blur skipped (debug mask black)");
+            PlusDebug::Log(PlusDebug::Blur,PlusDebug::Warning,
+                "VehicleMask: recovery=%d missing=%u model=%08X strict=%u readOnly=%u rejected=0x%X stateReads=%u zDisabled=%u zWriteOff=%u blend=%u stencil=%u colorOff=%u failed=%d allocFailed=%d",
+                int(maskRecoveryActive),maskMisses,(unsigned)maskPlayer.model,maskStrictDraws,maskReadOnlyDraws,maskRejectBits,
+                maskRejectCounts[0],maskRejectCounts[1],maskRejectCounts[2],maskRejectCounts[3],maskRejectCounts[4],maskRejectCounts[5],int(maskFailed),int(maskAllocationFailed));
+            if(maskHaveRejectedState) {
+                const auto& r=maskRejectedState;
+                PlusDebug::Log(PlusDebug::Blur,PlusDebug::Warning,
+                    "VehicleMask: rejected draw pass=0x%X bits=0x%X z=%u zwrite=%u zfunc=%u blend=%u alphaTest=%u stencil=%u color=0x%X src=%u dst=%u op=%u",
+                    r.pass,r.bits,(unsigned)r.z,(unsigned)r.write,(unsigned)r.zfunc,(unsigned)r.blend,(unsigned)r.alpha,(unsigned)r.stencil,(unsigned)r.color,(unsigned)r.src,(unsigned)r.dst,(unsigned)r.op);
+            }
         }
         if(geometryValid) {
             MB_SET(SetTexture(2,vehicleMaskTexture));
@@ -838,7 +993,7 @@ void MotionBlur::Install() {
     TrafficShadows::Install();
     cfg.depthDebug=cfg.depthDebug||TrafficShadows::WantsDepth();
     installed=true;
-    PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,"CameraMotionBlur v1.0 PreHUD hook installed at 0x%08X; camera=%d samples=%d",(unsigned)HudCall,cfg.cameraEnabled,cfg.cameraSamples);
+    PlusDebug::Log(PlusDebug::Blur,PlusDebug::Info,"CameraMotionBlur v1.2.1 Cleanup PreHUD hook installed at 0x%08X; camera=%d samples=%d",(unsigned)HudCall,cfg.cameraEnabled,cfg.cameraSamples);
 }
 
 // Called from the native shadow draw; only the real player cull and current scene depth qualify.
